@@ -1,14 +1,23 @@
+#!/usr/bin/env node
 // dsx: read a live page's design system from its own CSS.
-// Usage: node dsx.mjs <url> <outdir>
+// Usage: node dsx.mjs <url> [outdir]
 // Needs Node 22+ (global WebSocket) and Chrome. No npm packages.
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const [url, outDir = 'dsx-out'] = process.argv.slice(2);
 if (!url) { console.error('usage: node dsx.mjs <url> [outdir]'); process.exit(1); }
-const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+if (typeof WebSocket === 'undefined') { console.error(`dsx needs Node 22 or later (this is ${process.version})`); process.exit(1); }
+const CHROME = process.env.CHROME_PATH || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find((p) => existsSync(p));
+if (!CHROME) { console.error('Chrome not found: set CHROME_PATH to the Chrome or Chromium executable'); process.exit(1); }
 const WIDTHS = [1280, 768, 390];
 const PORT = 9300 + Math.floor(Math.random() * 600);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,6 +30,7 @@ for (let i = 0; i < 60 && !ws; i++) {
   try { const t = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); const p = t.find((x) => x.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {}
   if (!ws) await sleep(250);
 }
+if (!ws) { console.error(`could not connect to Chrome at ${CHROME}`); chrome.kill(); process.exit(1); }
 await new Promise((r) => (ws.onopen = r));
 let seq = 0; const pending = new Map(); const sheets = new Map();
 ws.onmessage = (e) => {

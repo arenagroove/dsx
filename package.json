@@ -1,0 +1,12 @@
+{
+  "name": "dsx",
+  "version": "0.1.0",
+  "description": "Reads the design system of a live webpage from its own CSS, with the source rule for every value.",
+  "type": "module",
+  "bin": { "dsx": "dsx.mjs" },
+  "files": ["dsx.mjs"],
+  "engines": { "node": ">=22" },
+  "repository": { "type": "git", "url": "git+https://github.com/arenagroove/dsx.git" },
+  "license": "MIT",
+  "private": true
+}
