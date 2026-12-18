@@ -1,6 +1,6 @@
 {
   "name": "dsx",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reads the design system of a live webpage from its own CSS, citing the rule behind each colour, text style and component state.",
   "type": "module",
   "bin": {
