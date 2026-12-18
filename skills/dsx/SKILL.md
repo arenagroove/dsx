@@ -20,7 +20,7 @@ npx --yes github:arenagroove/dsx <url> dsx-out/<host>
 
 - `<host>` is the site's host name, for example `dsx-out/example.com`.
 - `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache.
-- A run takes 40 to 90 seconds, and over 3 minutes on pages with very large stylesheets. Run it in the background where you can.
+- A run takes 40 to 100 seconds, and 3 to 5 minutes on pages with very large stylesheets. Run it in the background where you can.
 - When it finishes, it prints one line with counts, such as `text styles 15, text colours 4`.
 - If it fails, tell the user what the message says:
   - `Chrome not found` or `could not start Chrome`: ask where Chrome or Chromium is installed, then run again with `CHROME_PATH` set to that path.

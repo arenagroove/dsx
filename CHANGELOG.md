@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-18)
+
+- Pictures on sites where `<html>` itself scrolls: dsx scrolled such pages twice for each correction, so they swung past the element and the crop caught the wrong place. On gamomat.berlin the summary went from 32 pictures, most of them wrong, and 25 missing, to 56 pictures and 1 missing; the run went from 4 min 10 s to 98 s. The other tested sites kept the same number of pictures, or one more.
+- An element counts as placed only after three still readings in a row, for sites whose smooth scrolling starts a moment late. On tailwindcss.com this added 9 seconds.
+
 ## 0.1.1 (2026-12-18)
 
 - `summary.json`: the same content as `summary.html` without the pictures, small enough for an AI agent to read whole. It records which text styles and components have no picture.

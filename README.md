@@ -27,7 +27,7 @@ npx github:arenagroove/dsx https://example.com
 
 - npx downloads dsx from GitHub the first time, asks you to confirm, and keeps it in its cache for later runs. There is nothing else to install.
 - Results go to a folder named `dsx-out` in the current folder. To choose the folder, add it after the address: `npx github:arenagroove/dsx https://example.com my-folder`.
-- dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 to 90 seconds, and just over 3 minutes on tailwindcss.com, whose stylesheets are very large.
+- dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 to 100 seconds, and 3 to 5 minutes on tailwindcss.com, whose stylesheets are very large.
 - Then open `summary.html` from the results folder in your browser.
 
 Options:
@@ -76,7 +76,7 @@ You can also start it directly by typing `/dsx https://example.com`.
 What happens next:
 
 1. Claude asks your permission to run `npx --yes github:arenagroove/dsx https://example.com dsx-out/example.com`, unless you have already allowed it. This downloads dsx from GitHub on the first run, then starts it.
-2. dsx works for 40 to 90 seconds, or a few minutes on very large sites.
+2. dsx works for 40 to 100 seconds, or a few minutes on very large sites.
 3. Claude reads one file, `dsx-out/example.com/summary.json`, and tells you:
    - the main colours, with their variable names and what they are used for;
    - the type scale: each text style's size and weight;
@@ -136,6 +136,7 @@ It opens the page in headless Chrome and talks to it over the DevTools protocol.
 ## Tested on
 
 - igmfassaden.de, apple.com, tailwindcss.com, mui.com and stripe.com, December 2026, on Windows. Values spot-checked against each site's CSS matched.
+- gamomat.berlin, a WordPress site from 2020 that scrolls its content with its own script. Colours, fonts and sizes matched its CSS; 12 of its 13 text-style pictures show the right text.
 - The skill's instructions were followed by Claude in Claude Code's desktop app on Windows, with dsx run from a local copy of this repository: Claude ran it, read only `summary.json` and wrote the report from it. The `npx` route was checked up to dsx starting, but not through a full run.
 
 ## Known limits
@@ -146,6 +147,8 @@ It opens the page in headless Chrome and talks to it over the DevTools protocol.
 - States are read at 1280 px only, for the 14 most common component looks.
 - Content inside shadow DOM (web components) is not read, and variables set in stylesheets attached by script (`adoptedStyleSheets`) are missed.
 - Crops show faded elements at full opacity, including ones the design makes semi-transparent on purpose.
+- dsx does not check that a crop shows the element it is meant to show. On gamomat.berlin one text-style picture is an empty box, and `summary.json` still lists it as having a picture.
+- Values the site marks `!important` keep that mark in `tokens.css` and `summary.json`, for example `800 !important`.
 - Text sizes are compared at three widths only, so a rule that applies only between them (for example from 800 to 1000 px) is missed.
 - Text-style names come from CSS selectors and still need a person to say which is "body" or "primary".
 - Colour names are the site's variables for that value; where a site gives one colour several names, the one dsx picks may not be the most meaningful.

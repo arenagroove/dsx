@@ -69,7 +69,7 @@ try {
   // Scroll every scroller once so lazy content and reveal animations settle.
   await evaluate(async () => {
     const big = [...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 50 && e.clientHeight > innerHeight * 0.5).sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
-    const sc = [document.scrollingElement, ...(big ? [big] : [])];
+    const sc = [...new Set([document.scrollingElement, ...(big ? [big] : [])])];
     for (const s of sc) { for (let y = 0; y < s.scrollHeight; y += 500) { s.scrollTo(0, y); await new Promise((r) => setTimeout(r, 120)); } s.scrollTo(0, 0); }
     await new Promise((r) => setTimeout(r, 1200));
   });
@@ -328,8 +328,10 @@ try {
     const el = document.querySelector(`[${attr}="${key}"]`); if (!el) return null;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // smooth-scroll scripts keep gliding after a scroll: wait until the element stops moving
-    const settle = async () => { let b = el.getBoundingClientRect(); for (let i = 0; i < 40; i++) { await wait(120); const n = el.getBoundingClientRect(); const still = Math.abs(n.top - b.top) < 0.5 && Math.abs(n.left - b.left) < 0.5; b = n; if (still) break; } return b; };
-    const scrollers = [document.scrollingElement, ...[...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 50 && e.clientHeight > innerHeight * 0.5)];
+    // some start gliding a moment after the scroll, so one still reading is not enough: wait for three in a row
+    const settle = async () => { let b = el.getBoundingClientRect(), still = 0; for (let i = 0; i < 48 && still < 3; i++) { await wait(100); const n = el.getBoundingClientRect(); still = Math.abs(n.top - b.top) < 0.5 && Math.abs(n.left - b.left) < 0.5 ? still + 1 : 0; b = n; } return b; };
+    // a Set: when <html> itself scrolls it is both the scrolling element and a scroller, and scrolling it twice overshoots
+    const scrollers = [...new Set([document.scrollingElement, ...[...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 50 && e.clientHeight > innerHeight * 0.5)])];
     // inside a fixed or sticky bar (a header): go to the top, where such bars are shown
     let bar = null; for (let a = el; a && a !== document.body; a = a.parentElement) { const p = getComputedStyle(a).position; if ((p === 'fixed' || p === 'sticky') && a.getBoundingClientRect().height < innerHeight * 0.6) { bar = a; break; } }
     let b;
