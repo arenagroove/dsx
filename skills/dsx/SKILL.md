@@ -1,28 +1,52 @@
 ---
 name: dsx
-description: Reads the design system of a live webpage (colours, type styles, spacing, breakpoints, and the hover, focus and active states of links and buttons) from the site's own CSS, and writes tokens.css, components.css, evidence.json and a visual summary.html. Use when the user asks for the design system, design tokens, styles or component states of a website given by URL. Not for screenshots or images: dsx needs a live URL.
+description: Reads the design system of a live webpage (colours, type styles, spacing, breakpoints, and the hover, focus and active states of links and buttons) from the site's own CSS, and writes summary.html, summary.json, tokens.css, components.css and evidence.json. Use when the user asks for the design system, design tokens, styles or component states of a website given by URL. Not for screenshots or images: dsx needs a live URL.
 ---
 
 # dsx
 
-Runs [dsx](https://github.com/arenagroove/dsx) on a live URL. It needs Node 22 or later and Chrome or Chromium on the user's machine.
+dsx is a command-line tool (https://github.com/arenagroove/dsx). It opens the page in a headless Chrome on the user's computer, reads which CSS rules set each value, and writes the results to a folder. This skill runs it and reports what it found.
+
+## Before running
+
+- dsx needs Node 22 or later and Chrome or Chromium on the user's computer. If `node --version` shows a version below 22, stop and tell the user.
+- It reads public pages only. It uses a new, empty Chrome profile, so pages behind a login cannot be read.
 
 ## Run
 
 ```
-npx --yes github:arenagroove/dsx <url> <outdir>
+npx --yes github:arenagroove/dsx <url> dsx-out/<host>
 ```
 
-- `--yes` lets npx fetch dsx from GitHub without stopping to ask.
-- Use an output folder named after the site, such as `dsx-out/example.com`.
+- `<host>` is the site's host name, for example `dsx-out/example.com`.
+- `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache.
 - A run takes 40 to 90 seconds, and over 3 minutes on pages with very large stylesheets. Run it in the background where you can.
-- If it says Chrome was not found, ask the user where Chrome or Chromium is installed and set `CHROME_PATH` to that path.
-- If it says Node is too old, tell the user it needs Node 22 or later.
+- When it finishes, it prints one line with counts, such as `text styles 15, text colours 4`.
+- If it fails, tell the user what the message says:
+  - `Chrome not found` or `could not start Chrome`: ask where Chrome or Chromium is installed, then run again with `CHROME_PATH` set to that path.
+  - `dsx needs Node 22 or later`: the user needs to update Node.
+  - `Chrome closed unexpectedly`: run it once more. If it happens again, report it.
+
+## Read the result
+
+Read `summary.json` in the output folder, and only that file, to write the report. It is 9 to 45 KB.
+
+Do not open `summary.html` or `evidence.json`. They are 0.2 to 1.2 MB each, made of images and raw measurements, and would use hundreds of thousands of tokens. `summary.html` is for the user to open in a browser.
+
+For a specific question that `summary.json` does not answer, such as which CSS rule sets a colour, search `tokens.css` or `components.css` for that one value. Do not read them whole: on large sites `tokens.css` is over 100 KB.
 
 ## Report
 
-1. Point the user to `summary.html` in the output folder.
-2. Sum up the site's system in a few lines: the main colours with their variable names, the type scale, and whether keyboard focus is visible on its links and buttons.
-3. Say what dsx could not show for this site: the "no image" notes in the summary, menus or overlays opened by a click, and anything that looks wrong in the crops.
+1. Tell the user the output folder, and that `summary.html` in it shows everything on one page in a browser.
+2. Sum up the site's system in a few lines:
+   - the main colours: variable name, hex value and what they are used for;
+   - the type scale: each style's name, size and weight;
+   - keyboard focus: name the components whose `keyboardFocus` is `none`.
+3. Say what dsx could not show for this site: the text styles and components with `picture: false` (no picture of them in `summary.html`), menus or overlays opened by a click, and anything that looks wrong.
 
-Colours, text styles, corners, shadows and component states name the CSS rule that sets them, in `tokens.css`, `components.css` and `evidence.json`. Spacing is measured on the page, not traced to a rule. Anything you add yourself, such as which style is "primary", is your own reading: say so.
+## Keep claims true
+
+- Colours, text styles, corners, shadows and component states name the CSS rule that sets them, in `tokens.css` and `components.css`.
+- Spacing is measured on the page, not traced to a rule.
+- Names starting `--text-`, and `--color-` followed by a hex value, are given by dsx. Other names are the site's own.
+- Anything you add yourself, such as which style is "primary", is your own reading: say so.

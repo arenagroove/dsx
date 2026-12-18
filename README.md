@@ -1,43 +1,119 @@
 # dsx
 
-Reads the design system of a live webpage from its own CSS. Colours, text styles, corners, shadows and component states name the CSS rule that sets them, so they are not guessed from pixels.
+Give dsx the address of a website. It tells you the site's design system: its colours, text styles, spacing, corners, shadows and breakpoints, and how its links and buttons change on hover, keyboard focus and click. For colours, text styles, corners, shadows and component states it also names the CSS rule that sets each value, so you can check it rather than trust it.
 
-Early version: tested on five sites, December 2026.
+dsx reads the page's own CSS through Chrome; it does not guess from pixels. It is an early version, tested on five sites in December 2026.
 
 ![The top of summary.html for arenagroove.github.io/awesome-creative-dev-tools: three colour swatches named by the site's variables, then each text style with its values and a crop of the page](docs/example.png)
 
-## Run
+There are two ways to use it:
 
-Needs Node 22 or later and Google Chrome or Chromium. No npm packages.
+- [Run it yourself](#run-it-yourself) from a terminal.
+- [Ask Claude Code](#use-it-with-claude-code) in plain words, with the skill in this repository.
+
+## What you need
+
+- Node.js 22 or later. To check, run `node --version`.
+- Google Chrome or Chromium.
+- An internet connection.
+
+dsx has been run on Windows. It looks for Chrome in the standard places on macOS and Linux too, but it has not been run there yet.
+
+## Run it yourself
 
 ```
-npx github:arenagroove/dsx <url> [outdir]
+npx github:arenagroove/dsx https://example.com
 ```
 
-Or clone the repository and run:
+- npx downloads dsx from GitHub the first time, asks you to confirm, and keeps it in its cache for later runs. There is nothing else to install.
+- Results go to a folder named `dsx-out` in the current folder. To choose the folder, add it after the address: `npx github:arenagroove/dsx https://example.com my-folder`.
+- dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 to 90 seconds, and just over 3 minutes on tailwindcss.com, whose stylesheets are very large.
+- Then open `summary.html` from the results folder in your browser.
 
-```
-node dsx.mjs <url> [outdir]
-```
+Options:
 
-`outdir` defaults to `dsx-out`. Open `summary.html` in it first.
-
-- dsx looks for Chrome in the usual places on Windows, macOS and Linux. Set `CHROME_PATH` to use another one.
+- If Chrome is installed somewhere unusual, set `CHROME_PATH` to its full path before running.
 - Set `DSX_DEBUG=1` to print the time each step takes.
-- On the sites tested, a run took 40 to 90 seconds, and just over 3 minutes on tailwindcss.com, whose stylesheets are very large.
 
-## Use with Claude Code
+You can also clone this repository and run `node dsx.mjs https://example.com`.
 
-`skills/dsx/SKILL.md` is an agent skill that runs dsx when you ask for a website's design system. To install it for all your projects, copy the `skills/dsx` folder into `~/.claude/skills/`, so the file ends up at `~/.claude/skills/dsx/SKILL.md`.
+## Use it with Claude Code
+
+### What the skill is
+
+`skills/dsx/SKILL.md` is a short instruction file for Claude Code. It does not contain dsx. It tells Claude when to use dsx (when you ask for a website's design system), how to run it, which result file to read, and what to report back to you. Open it to see exactly what Claude is told.
+
+It needs Claude Code, in the terminal, the desktop app or an IDE extension, because Claude has to run a command on your own computer, where Chrome is. It does not work as a skill uploaded to the claude.ai chat, which cannot reach a browser on your computer.
+
+### Install the skill
+
+For all your projects, run this once.
+
+macOS or Linux:
+
+```
+mkdir -p ~/.claude/skills/dsx && curl -fsSL https://raw.githubusercontent.com/arenagroove/dsx/main/skills/dsx/SKILL.md -o ~/.claude/skills/dsx/SKILL.md
+```
+
+Windows (PowerShell):
+
+```
+New-Item -ItemType Directory -Force "$HOME\.claude\skills\dsx" | Out-Null; Invoke-WebRequest https://raw.githubusercontent.com/arenagroove/dsx/main/skills/dsx/SKILL.md -OutFile "$HOME\.claude\skills\dsx\SKILL.md"
+```
+
+For one project only, put the same file at `.claude/skills/dsx/SKILL.md` inside that project's folder instead.
+
+To update the skill later, run the same command again.
+
+### Use it
+
+Start a new Claude Code session and ask in plain words, for example:
+
+> Get the design system of https://example.com
+
+You can also start it directly by typing `/dsx https://example.com`.
+
+What happens next:
+
+1. Claude asks your permission to run `npx --yes github:arenagroove/dsx https://example.com dsx-out/example.com`, unless you have already allowed it. This downloads dsx from GitHub on the first run, then starts it.
+2. dsx works for 40 to 90 seconds, or a few minutes on very large sites.
+3. Claude reads one file, `dsx-out/example.com/summary.json`, and tells you:
+   - the main colours, with their variable names and what they are used for;
+   - the type scale: each text style's size and weight;
+   - which links and buttons show nothing when reached with the keyboard;
+   - what dsx could not show for that site.
+4. Open `dsx-out/example.com/summary.html` in your browser to see everything on one page.
+5. Ask follow-up questions, such as "Which CSS rule sets --color-accent?". Claude then searches `tokens.css` or `components.css` for that one value.
+
+### What it costs in tokens
+
+These are estimates, worked out from the file sizes on the five tested sites at about 4 characters per token. They have not been measured in a Claude Code session.
+
+| What Claude reads | When | Estimated tokens |
+|---|---|---|
+| The skill's one-line description | In every session, once the skill is installed | about 110 |
+| The whole skill file | When you ask for a design system | about 850 |
+| The command and dsx's one-line result | Each run | about 100 |
+| `summary.json` | Each run | about 2,300 to 11,200 (9 to 45 KB) |
+| Claude's report to you | Each run | about 500 to 1,000 |
+
+That is about 4,000 to 13,000 tokens for each site, plus whatever your session already holds. The skill tells Claude not to open `summary.html` or `evidence.json`. Each of those is 0.2 to 1.2 MB, which would be hundreds of thousands of tokens.
+
+### What it does on your computer
+
+- It starts Chrome without a window, with a new, empty profile that is deleted afterwards. Your own Chrome profile, cookies and logins are not used, so pages behind a login cannot be read.
+- It loads the page as a visitor would, including the page's own scripts. dsx itself sends nothing anywhere else; Chrome may make its usual background requests, such as update checks.
+- It writes files only to the results folder.
 
 ## What it writes
 
-- `summary.html`: the design system on one page.
+- `summary.html`: the design system on one page, to open in a browser.
   - Colour swatches.
   - Each text style as a crop of the page itself, for the 60 most used.
   - Each component in its default, hover, focus-visible and active states, as crops, with the declarations that change.
   - Spacing, corners and shadows, and breakpoints.
   - Crops are taken with transitions switched off, after entrance animations have had time to finish. Where the element, anything inside it or a parent is still drawn below full opacity, it is shown at opacity 1 for the crop.
+- `summary.json`: the same content as `summary.html` without the pictures, small enough for an AI agent to read whole. It also records which text styles and components have no picture.
 - `tokens.css`
   - The 40 most used text colours and 40 most used background colours, under the site's own variable names where it has them, with their share of all text and all painted background on the page.
   - Font families, and every text style used on at least three elements or for 0.3% of the text, with size, line height, weight, letter-spacing and the px value at 1280, 768 and 390 px wide.
@@ -51,13 +127,16 @@ node dsx.mjs <url> [outdir]
   - Fixed or sticky bars, up to three, and how their styles and classes change after scrolling 900 px.
 - `evidence.json`: everything measured, for checking.
 
+Names starting `--text-`, `--font-family`, `--radius` and `--shadow`, and `--color-` followed by a hex value, are given by dsx. All other names are the site's own.
+
 ## How it works
 
 It opens the page in headless Chrome and talks to it over the DevTools protocol. Chrome reports which rule wins for each value (`CSS.getMatchedStylesForNode`), so minified, bundled, CSS-in-JS and cross-origin stylesheets all read the same way. Padding, margin and gap are measured on the page; they are not traced to a rule. Hover, focus and active come from `CSS.forcePseudoState`.
 
 ## Tested on
 
-igmfassaden.de, apple.com, tailwindcss.com, mui.com and stripe.com, December 2026, on Windows. Values spot-checked against each site's CSS matched. dsx looks for Chrome in the standard places on macOS and Linux too, but it has not been run there yet.
+- igmfassaden.de, apple.com, tailwindcss.com, mui.com and stripe.com, December 2026, on Windows. Values spot-checked against each site's CSS matched.
+- The skill's instructions were followed by Claude in Claude Code's desktop app on Windows, with dsx run from a local copy of this repository: Claude ran it, read only `summary.json` and wrote the report from it. The `npx` route was checked up to dsx starting, but not through a full run.
 
 ## Known limits
 

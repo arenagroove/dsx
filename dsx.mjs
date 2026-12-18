@@ -382,6 +382,7 @@ try {
   writeFileSync(join(outDir, 'components.css'), formatComponents(evidence));
   const { shots, sum, ...rest } = evidence; writeFileSync(join(outDir, 'evidence.json'), JSON.stringify({ ...rest, sum }, null, 1));
   writeFileSync(join(outDir, 'summary.html'), formatSummary(evidence));
+  writeFileSync(join(outDir, 'summary.json'), JSON.stringify(digest(evidence), null, 1));
   console.log(`read through DevTools ${inv.readViaDevTools}, text styles ${inv.text.length}, text colours ${inv.color.length}, backgrounds ${inv.bg.length}, custom properties ${inv.vars.length}, blocked sheets ${inv.blocked.length}`);
 } finally { cleanup(); }
 
@@ -648,6 +649,21 @@ function formatComponents(ev) {
   L.push(...(out.length ? out : ['/* no style or class changes on scroll */']));
   if (js) L.push(`/* ${js} elements move by a script-set transform while scrolling (smooth or parallax scrolling); not listed */`);
   return L.join('\n') + '\n';
+}
+
+// ---------- summary.json: summary.html as data, small enough for an AI agent to read whole ----------
+function digest(ev) {
+  const S = ev.sum;
+  return {
+    url: ev.url, title: ev.title, date: ev.date.slice(0, 10), widths: ev.widths,
+    colours: [...S.colours].sort((a, b) => b.share - a.share).map(({ hex, name, declared, use }) => ({ hex, variable: name, declared: name ? declared : null, use })),
+    type: S.type.map(({ name, node, family, weight, size, lh, ls, transform, at, share, sample }) => ({ name: `--text-${name}`, picture: !!ev.shots[node], family, weight, size, lineHeight: lh, letterSpacing: ls, transform, px: Object.fromEntries(at.map(([w, v]) => [w, v ? { size: +v.split('/')[0], lineHeight: +v.split('/')[1] } : null])), share, sample })),
+    components: S.components.map(({ example, node, count, samples, focus, activeSameAsHover, states }) => ({ example, count, samples, picture: !!ev.shots[node]?.default, keyboardFocus: focus, activeSameAsHover: !!activeSameAsHover, states: Object.fromEntries(states.map((x) => [x.state, x.lines.map((l) => l.split(' /*')[0].trim())])) })),
+    spacing: Object.fromEntries(S.spacing.map((k) => [k.kind, k.values.map(([px, elements]) => ({ px, elements }))])),
+    radius: ev.radius.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
+    shadows: ev.shadow.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
+    mediaQueries: ev.media.filter((m) => /width/.test(m.q)).sort((a, b) => b.n - a.n).map((m) => ({ query: m.q, blocks: m.n })),
+  };
 }
 
 // ---------- 9. summary.html: the design system at a glance ----------

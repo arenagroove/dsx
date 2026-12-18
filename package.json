@@ -25,7 +25,10 @@
     "chrome-devtools-protocol",
     "headless-chrome",
     "cli",
-    "agent-skill"
+    "claude-code",
+    "claude-skills",
+    "agent-skills",
+    "ai-agents"
   ],
   "homepage": "https://github.com/arenagroove/dsx#readme"
 }
