@@ -1,12 +1,31 @@
 {
   "name": "dsx",
   "version": "0.1.0",
-  "description": "Reads the design system of a live webpage from its own CSS, with the source rule for every value.",
+  "description": "Reads the design system of a live webpage from its own CSS, citing the rule behind each colour, text style and component state.",
   "type": "module",
-  "bin": { "dsx": "dsx.mjs" },
-  "files": ["dsx.mjs"],
-  "engines": { "node": ">=22" },
-  "repository": { "type": "git", "url": "git+https://github.com/arenagroove/dsx.git" },
+  "bin": {
+    "dsx": "dsx.mjs"
+  },
+  "files": [
+    "dsx.mjs"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arenagroove/dsx.git"
+  },
   "license": "MIT",
-  "private": true
+  "private": true,
+  "keywords": [
+    "design-system",
+    "design-tokens",
+    "css",
+    "chrome-devtools-protocol",
+    "headless-chrome",
+    "cli",
+    "agent-skill"
+  ],
+  "homepage": "https://github.com/arenagroove/dsx#readme"
 }

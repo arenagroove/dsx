@@ -4,33 +4,45 @@
 // Needs Node 22+ (global WebSocket) and Chrome. No npm packages.
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 
 const [url, outDir = 'dsx-out'] = process.argv.slice(2);
 if (!url) { console.error('usage: node dsx.mjs <url> [outdir]'); process.exit(1); }
 if (typeof WebSocket === 'undefined') { console.error(`dsx needs Node 22 or later (this is ${process.version})`); process.exit(1); }
-const CHROME = process.env.CHROME_PATH || [
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-  join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-].find((p) => existsSync(p));
+// where Chrome or Chromium is usually installed, per system; the first that exists is used
+const CHROME = process.env.CHROME_PATH || {
+  win32: [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe'),
+  ],
+  darwin: [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    join(homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ],
+  linux: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'],
+}[process.platform]?.find((p) => p && existsSync(p));
 if (!CHROME) { console.error('Chrome not found: set CHROME_PATH to the Chrome or Chromium executable'); process.exit(1); }
 const WIDTHS = [1280, 768, 390];
+const CROP_TEXT = 60; // text styles cropped for summary.html, most used first
 const PORT = 9300 + Math.floor(Math.random() * 600);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- Chrome over the DevTools protocol ----------
 const profile = mkdtempSync(join(tmpdir(), 'dsx-'));
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--hide-scrollbars', 'about:blank']);
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--hide-scrollbars', ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'about:blank']);
+let closing = false;
+chrome.on('error', (e) => { console.error(`could not start Chrome at ${CHROME}: ${e.message}`); try { rmSync(profile, { recursive: true, force: true }); } catch {} process.exit(1); });
+// Chrome gone mid-run (crash, killed): stop instead of waiting forever for its answers
+chrome.on('exit', () => { if (closing) return; console.error('Chrome closed unexpectedly'); try { rmSync(profile, { recursive: true, force: true }); } catch {} process.exit(1); });
 let ws;
 for (let i = 0; i < 60 && !ws; i++) {
   try { const t = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); const p = t.find((x) => x.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {}
   if (!ws) await sleep(250);
 }
-if (!ws) { console.error(`could not connect to Chrome at ${CHROME}`); chrome.kill(); process.exit(1); }
+if (!ws) { console.error(`could not connect to Chrome at ${CHROME}`); closing = true; chrome.kill(); process.exit(1); }
 await new Promise((r) => (ws.onopen = r));
 let seq = 0; const pending = new Map(); const sheets = new Map();
 ws.onmessage = (e) => {
@@ -44,8 +56,9 @@ const evaluate = async (fn, arg) => {
   if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 500));
   return r.result.result.value;
 };
-const cleanup = () => { try { ws.close(); } catch {} chrome.kill(); setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch {} }, 500); };
+const cleanup = () => { closing = true; try { ws.close(); } catch {} chrome.kill(); setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch {} }, 500); };
 
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup(); setTimeout(() => process.exit(130), 600); });
 const T0 = Date.now(); const lap = (l) => process.env.DSX_DEBUG && console.error(l, ((Date.now() - T0) / 1000).toFixed(1));
 try {
   await send('Page.enable');
@@ -126,7 +139,8 @@ try {
     const rootCS = getComputedStyle(document.documentElement);
     const varList = [...vars].map(([name, decl]) => ({ name, decl, computed: rootCS.getPropertyValue(name).trim(), hex: (() => { const v = rootCS.getPropertyValue(name).trim(); return v && !/^-?[\d.]+$/.test(v) ? hex(v) : null; })(), uses: uses.get(name) || 0 }));
     const sort = (m, max = 1e9) => [...m.values()].sort((a, b) => b.weight - a.weight).slice(0, max);
-    return { readViaDevTools: Object.keys(sheetText).length, title: document.title, text: sort(text), color: sort(color, 40), bg: sort(bg, 40), border: sort(border), radius: sort(radius), shadow: sort(shadow), space: sort(space), vars: varList, media: [...media].map(([q, n]) => ({ q, n })), blocked };
+    const total = (m) => [...m.values()].reduce((a, v) => a + v.weight, 0);
+    return { readViaDevTools: Object.keys(sheetText).length, title: document.title, text: sort(text), color: sort(color, 40), bg: sort(bg, 40), colorTotal: total(color), bgTotal: total(bg), border: sort(border), radius: sort(radius), shadow: sort(shadow), space: sort(space), vars: varList, media: [...media].map(([q, n]) => ({ q, n })), blocked };
   }, sheetText);
 
   lap('inventory');
@@ -350,9 +364,9 @@ try {
   };
   inv.shots = {};
   const unplace = () => evaluate(() => { for (const [e, v, p] of window.__dsxForced || []) { if (v) e.style.setProperty('opacity', v, p); else e.style.removeProperty('opacity'); } window.__dsxForced = []; });
-  for (const t of inv.text.slice(0, 60)) { inv.shots[t.node] = await shoot(await place('data-dsx', t.node), 6, 1000, 240); await unplace(); }
+  for (const t of inv.text.slice(0, CROP_TEXT)) { inv.shots[t.node] = await shoot(await place('data-dsx', t.node), 6, 1000, 240); await unplace(); }
   for (const c of marked.comps) {
-    const id = nodeOf.get(c.node); const r = await place('data-dsxc', c.node.slice(1)); if (!id || !r) { await unplace(); continue; }
+    const id = nodeOf.get(c.node); const r = await place('data-dsxc', c.node.slice(1)); if (!id || !r) { inv.shots[c.node] = { default: null, hover: null, 'focus-visible': null, active: null }; await unplace(); continue; }
     const shots = { default: await shoot(r, 12, 1000, 200) };
     for (const [state, own, up] of [['hover', ['hover'], ['hover']], ['focus-visible', ['focus', 'focus-visible'], ['focus-within']], ['active', ['active', 'hover'], ['hover']]]) {
       const ups = ancestors(id); await force(id, own); for (const a of ups) await force(a, up); await sleep(80);
@@ -389,8 +403,8 @@ function format(ev) {
   const sameAs = (pxAt) => Object.keys(ev.varPx[W[0]] || {}).filter((n) => W.every((w) => pxAt[w] != null && Math.abs(ev.varPx[w][n] - pxAt[w]) < 0.06));
   const L = [];
   L.push(`/* Design tokens read from ${ev.url} (${ev.title})`);
-  L.push(` * ${ev.date.slice(0, 10)} · measured at ${W.join(', ')} px wide · each value cites the CSS rule that sets it on this page.`);
-  L.push(` * Names the site uses are kept. Names starting --text- are given here, after the selector that sets the size. */`);
+  L.push(` * ${ev.date.slice(0, 10)} · measured at ${W.join(', ')} px wide · colours, text styles, corners and shadows cite the CSS rule that sets them; spacing is measured.`);
+  L.push(` * The site's own variable names are kept. Names given by dsx: --text-* (after the selector that sets the size), --font-family*, --radius*, --shadow*, and --color-<hex> for colours no variable holds. */`);
   L.push(':root {');
 
   // ---- Colours
@@ -398,7 +412,7 @@ function format(ev) {
   for (const v of ev.vars) { const c = v.hex || norm(v.computed); if (/^#[0-9a-f]{6}$/.test(c)) { if (!colourVars.has(c)) colourVars.set(c, []); colourVars.get(c).push(v); } }
   const used = new Map();
   const role = (hex, r) => { if (!used.has(hex)) used.set(hex, []); used.get(hex).push(r); };
-  const tTotal = ev.color.reduce((a, c) => a + c.weight, 0), bTotal = ev.bg.reduce((a, c) => a + c.weight, 0);
+  const tTotal = ev.colorTotal, bTotal = ev.bgTotal;
   const share = new Map(); const sum = (list, total, label) => { const m = new Map(); for (const c of list) { const h = c.key.split(' ')[0]; const e = m.get(h) || { w: 0, alpha: new Set(), inline: 0 }; e.w += c.weight; if (c.key.includes('@')) e.alpha.add(c.key.split('@')[1]); e.inline += c.inline || 0; m.set(h, e); } for (const [h, e] of m) { const sh = share.get(h) || { text: 0, background: 0 }; sh[label] = e.w / total; share.set(h, sh); } for (const [h, e] of m) role(h, `${label} ${pct(e.w, total)}${e.alpha.size ? ` (also at opacity ${[...e.alpha].join(', ')})` : ''}${e.inline >= e.w * 0.999 ? ' (all of it set by style attributes in the HTML)' : e.inline > e.w * 0.05 ? ` (${pct(e.inline, e.w)} of it set by style attributes in the HTML)` : ''}`); };
   sum(ev.color, tTotal, 'text'); sum(ev.bg, bTotal, 'background');
   L.push('  /* ---- Colours on the page (share of text characters / of painted background area) */');
@@ -410,7 +424,7 @@ function format(ev) {
     if (!vs.length) { loose.push([hex, roles]); continue; }
     const [main, ...aliases] = vs;
     ev.sum.colours.push({ hex, name: main.name, declared: main.decl[0].value, aliases: aliases.map((a) => a.name), use: roles.join('; '), share: Math.max(sh.text, sh.background) });
-    L.push(`  ${main.name}: ${main.decl[0].value}; /* ${norm(main.decl[0].value) === hex ? '' : hex + ' · '}${roles.join('; ')}${aliases.length ? ` · same value: ${aliases.map((a) => a.name).join(', ')}` : ''} */`);
+    L.push(`  ${main.name}: ${main.decl[0].value}; /* ${norm(main.decl[0].value) === hex ? '' : hex + ' · '}${roles.join('; ')} · \`${short(main.decl[0].selector || '?')}\` in ${file(main.decl[0].href)}${aliases.length ? ` · same value: ${aliases.map((a) => a.name).join(', ')}` : ''} */`);
   }
   for (const [hex, roles] of loose) {
     const ex = [...ev.color, ...ev.bg].find((c) => c.key.split(' ')[0] === hex);
@@ -502,7 +516,9 @@ function format(ev) {
       if (w?.sheet === 'inline') { inline.set(w.value, (inline.get(w.value) || 0) + it.count); const c = it.src['font-weight-css']; if (c) css.set(c.value, c); }
       else if (w) css.set(w.value, w);
     }
-    let [cw, cs] = [...css][0] || [];
+    // the weight of the group's main text (its computed value when no rule sets it), not of another member of the group
+    // (a style attribute sets it: the stylesheet's weight, with the attributes listed after)
+    let cs = t.src['font-weight']?.sheet === 'inline' ? t.src['font-weight-css'] : t.src['font-weight'], cw = cs?.value ?? t.key.split(' | ')[2];
     const wd = across(t, 'font-weight', `--text-${n}-weight`, null); if (wd) [cw, cs] = [wd.value, wd];
     L.push(`  --text-${n}-weight: ${cw ?? 'normal'}; /* ${cs ? src(cs) : 'browser default'}${inline.size ? ` · in the HTML, style attributes set ${[...inline].map(([v, c]) => `${v} (${c}×)`).join(', ')}` : ''} */`);
     const ls = across(t, 'letter-spacing', `--text-${n}-letter-spacing`, t.src['letter-spacing']); if (ls && !/^(normal|0(px)?)$/.test(ls.value)) L.push(`  --text-${n}-letter-spacing: ${ls.value}; /* ${src(ls)} */`);
@@ -530,7 +546,7 @@ function format(ev) {
   for (const [kind, list] of byKind) {
     const top = list.filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, 12).sort((a, b) => a[0] - b[0]);
     ev.sum.spacing.push({ kind, values: top });
-    const lab = top.map(([v, c]) => { const m = Object.keys(ev.varPx[W[0]] || {}).filter((n) => Math.abs(ev.varPx[W[0]][n] - v) < 0.06 && !/^--fluid-h/.test(n)); return `${v}px ×${c}${m.length ? ` (= ${m.slice(0, 2).join(', ')}?)` : ''}`; });
+    const lab = top.map(([v, c]) => { const m = Object.keys(ev.varPx[W[0]] || {}).filter((n) => Math.abs(ev.varPx[W[0]][n] - v) < 0.06); return `${v}px ×${c}${m.length ? ` (= ${m.slice(0, 2).join(', ')}?)` : ''}`; });
     L.push(`  /* ${kind}: ${lab.join(' · ')} */`);
   }
 
@@ -637,7 +653,7 @@ function formatComponents(ev) {
 // ---------- 9. summary.html: the design system at a glance ----------
 function formatSummary(ev) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const img = (s, alt) => s ? `<img src="${s.src}" width="${s.w}" height="${s.h}" alt="${esc(alt)}">` : '<p class="muted">no image: the element is hidden, off screen or cut off (visually hidden text, a carousel or a closed menu)</p>';
+  const img = (s, alt) => s ? `<img src="${s.src}" width="${s.w}" height="${s.h}" alt="${esc(alt)}">` : s === undefined ? `<p class="muted">no image: only the ${CROP_TEXT} most used text styles are cropped</p>` : '<p class="muted">no image: the element is hidden, off screen or cut off (visually hidden text, a carousel or a closed menu)</p>';
   const decl = (line) => esc(line.split(' /*')[0]);
   const S = ev.sum, W = ev.widths;
   const sameColour = (d, hex) => { d = d.toLowerCase().trim(); const m = d.match(/^rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)\)$/); if (m) d = '#' + m.slice(1, 4).map((n) => (+n).toString(16).padStart(2, '0')).join(''); return d.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3') === hex; };
@@ -649,6 +665,7 @@ function formatSummary(ev) {
         <span class="muted">${esc(c.use)}</span>
       </li>`;
   const MAIN = 0.005;
+  S.colours.sort((a, b) => b.share - a.share);
   const colours = S.colours.filter((c) => c.share >= MAIN).map(swatch).join('');
   const rare = S.colours.filter((c) => c.share < MAIN);
   const type = S.type.map((t) => `
@@ -751,12 +768,12 @@ function formatSummary(ev) {
 <body>
 <header>
   <h1>${esc(ev.title)}</h1>
-  <p class="muted">${esc(ev.url)} · read ${esc(ev.date.slice(0, 10))} at ${W.join(', ')} px wide · every value comes from the site's own CSS; details in tokens.css, components.css and evidence.json</p>
+  <p class="muted">${esc(ev.url)} · read ${esc(ev.date.slice(0, 10))} at ${W.join(', ')} px wide · values are read from the page in Chrome; tokens.css and components.css name the CSS rule behind each colour, text style and component state</p>
 </header>
 <main>
   <section>
     <h2>Colours</h2>
-    <p class="muted">In order of use. Shares are of text characters and of painted background area; names are the site's own variables.</p>
+    <p class="muted">Most used first. Shares are of text characters and of painted background area; names are the site's own variables, where one holds the colour.</p>
     <ul class="swatches">${colours}
     </ul>${rare.length ? `
     <details>
@@ -779,7 +796,7 @@ function formatSummary(ev) {
   </section>
   <section>
     <h2>Spacing</h2>
-    <p class="muted">Values in use at ${W[0]} px and how many elements use each.</p>
+    <p class="muted">Measured at ${W[0]} px: the 12 values used most often, each on at least two elements, and how many elements use each.</p>
     ${spacing}
   </section>
   <section>
@@ -788,6 +805,7 @@ function formatSummary(ev) {
   </section>
   <section>
     <h2>Breakpoints</h2>
+    <p class="muted">The 15 width media queries used most in the CSS, em converted at 16 px. All media queries are listed in tokens.css.</p>
     <ul class="media">${media}</ul>
   </section>
 </main>
