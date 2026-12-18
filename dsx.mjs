@@ -56,7 +56,8 @@ const evaluate = async (fn, arg) => {
   if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 500));
   return r.result.result.value;
 };
-const cleanup = () => { closing = true; try { ws.close(); } catch {} chrome.kill(); setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch {} }, 500); };
+const cleanup = () => { closing = true; try { ws.close(); } catch {} chrome.kill(); // on Windows Chrome can hold files a moment after closing: retry the delete for up to 2 s
+  setTimeout(() => { try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} }, 500); };
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup(); setTimeout(() => process.exit(130), 600); });
 const T0 = Date.now(); const lap = (l) => process.env.DSX_DEBUG && console.error(l, ((Date.now() - T0) / 1000).toFixed(1));
@@ -109,6 +110,8 @@ try {
       if (own.length > 1 && !offside) {
         const key = [cs.fontFamily.split(',')[0].replace(/["']/g, ''), cs.fontSize, cs.fontWeight, cs.lineHeight, cs.letterSpacing, cs.textTransform, cs.fontStyle].join(' | ');
         add(text, key, own.length, el, { sample: own.slice(0, 40), cls: [...el.classList] });
+        // every element of a text style is tagged, so a visible one can be pictured when the example is hidden
+        const tv = text.get(key); tv.k ??= String(text.size); el.dataset.dsxk = tv.k;
         const c = hex(cs.color); if (c) { add(color, c, own.length, el); if (el.style.color) color.get(c).inline = (color.get(c).inline || 0) + own.length; }
       }
       const b = hex(cs.backgroundColor); if (b) { add(bg, b, r.width * r.height, el); if (el.style.backgroundColor) bg.get(b).inline = (bg.get(b).inline || 0) + r.width * r.height; }
@@ -135,6 +138,8 @@ try {
         }
       }
     };
+    // stylesheets a script attached to the document (adoptedStyleSheets) are read too
+    for (const s of document.adoptedStyleSheets || []) { try { walk(s.cssRules, '(constructed stylesheet)', null); } catch {} }
     for (const s of document.styleSheets) { try { walk(s.cssRules, s.href || '(inline <style>)', null); } catch { if (sheetText[s.href]) { try { const c = new CSSStyleSheet(); c.replaceSync(sheetText[s.href].replace(/@import[^;]+;/g, '')); walk(c.cssRules, s.href, null); continue; } catch {} } blocked.push(s.href); } }
     const rootCS = getComputedStyle(document.documentElement);
     const varList = [...vars].map(([name, decl]) => ({ name, decl, computed: rootCS.getPropertyValue(name).trim(), hex: (() => { const v = rootCS.getPropertyValue(name).trim(); return v && !/^-?[\d.]+$/.test(v) ? hex(v) : null; })(), uses: uses.get(name) || 0 }));
@@ -157,21 +162,30 @@ try {
     const nodeId = nodeOf.get(dsx); if (!nodeId) return null;
     if (!matched.has(nodeId)) matched.set(nodeId, (await send('CSS.getMatchedStylesForNode', { nodeId })).result);
     const ms = matched.get(nodeId); if (!ms) return null;
-    const pick = (rules, inline) => {
-      const list = [...(rules || []).map((m) => m.rule).filter((r) => r.origin !== 'user-agent'), ...(inline ? [{ inline: true, style: inline }] : [])];
+    const pick = (rules, inline, ua = false) => {
+      const list = [...(rules || []).map((m) => m.rule).filter((r) => (r.origin === 'user-agent') === ua), ...(inline ? [{ inline: true, style: inline }] : [])];
       let best = null;
       for (const r of list) for (const p of r.style.cssProperties || []) {
         if (p.disabled || p.parsedOk === false || !p.value) continue;
-        const hit = p.name === prop || ((SHORTHAND[prop] || []).includes(p.name));
+        let hit = p.name === prop || ((SHORTHAND[prop] || []).includes(p.name)), value = p.value, via = p.name === prop ? null : p.name;
+        // rules added by script (CSS-in-JS) list only the four corners, not border-radius itself
+        if (!hit && prop === 'border-radius' && p.name === 'border-top-left-radius') {
+          const c = ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((k) => r.style.cssProperties.find((q) => q.name === `border-${k}-radius` && !q.disabled)?.value);
+          if (c.every(Boolean)) { hit = true; value = new Set(c).size === 1 ? c[0] : c.join(' '); via = 'the four border-*-radius corners'; }
+        }
         if (!hit) continue;
-        const cand = { selector: r.inline ? '(style attribute)' : r.selectorList.text, sheet: r.inline ? 'inline' : sheets.get(r.styleSheetId) || '?', value: p.value, via: p.name === prop ? null : p.name, media: r.media?.map((m) => m.text).join(' and ') || null, important: !!p.important };
+        const cand = { selector: r.inline ? '(style attribute)' : r.selectorList.text, sheet: r.inline ? 'inline' : ua ? 'browser default' : sheets.get(r.styleSheetId) || '?', value: value.replace(/\s*!\s*important\s*$/i, ''), via, media: r.media?.map((m) => m.text).join(' and ') || null, important: !!p.important || /!\s*important\s*$/i.test(p.value) };
         if (!best || cand.important || !best.important) best = cand;
       }
       return best;
     };
     if (pseudo) return pick((ms.pseudoElements || []).find((x) => x.pseudoType === pseudo)?.matches, null);
     let hit = pick(ms.matchedCSSRules, noInline ? null : ms.inlineStyle);
-    if (!hit && INHERITED.test(prop)) for (const inh of ms.inherited || []) { hit = pick(inh.matchedCSSRules, noInline ? null : inh.inlineStyle); if (hit) { hit.inherited = true; break; } }
+    // no rule of the site's sets it on the element, but the browser's own stylesheet does (h2 is 1.5em, a link is blue)
+    if (!hit) hit = pick(ms.matchedCSSRules, null, true);
+    // a winning `inherit` (often from a reset rule) takes the parent's value: follow it up to the rule that sets one
+    const passes = (h) => h && /^(inherit|unset)$/i.test(h.value.trim());
+    if ((!hit || passes(hit)) && INHERITED.test(prop)) for (const inh of ms.inherited || []) { const h = pick(inh.matchedCSSRules, noInline ? null : inh.inlineStyle); if (h && !passes(h)) { hit = { ...h, inherited: true }; break; } }
     return hit;
   };
   const TEXT_PROPS = ['font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing', 'text-transform'];
@@ -225,7 +239,9 @@ try {
       const cs = getComputedStyle(el);
       const key = [el.tagName, cs.backgroundColor, cs.backgroundImage.slice(0, 40), cs.color, cs.borderTopWidth, cs.borderTopColor, cs.borderRadius, cs.paddingTop, cs.paddingLeft, cs.fontSize, cs.fontWeight, cs.textDecorationLine, cs.boxShadow].join('|');
       if (!groups.has(key)) { el.dataset.dsxc = String(++n); groups.set(key, { node: 'c' + n, count: 0, example: (() => { const k = [...el.classList].filter((c) => !(/^(css|sc|jsx|emotion|svelte)-[\w]{4,}$/i.test(c) || /__[\w-]{5,}$/.test(c) || (/\d/.test(c) && /^[a-z0-9_]{5,10}$/i.test(c))) && !/[:\[\]\/]/.test(c)); return el.tagName.toLowerCase() + (k.length ? '.' + k.slice(0, 3).join('.') : ''); })(), sample: (el.innerText || el.getAttribute('aria-label') || el.value || el.placeholder || '').trim().replace(/\s+/g, ' ').slice(0, 30), size: `${Math.round(r.width)}×${Math.round(r.height)}` }); }
-      groups.get(key).count++;
+      const g = groups.get(key); g.count++;
+      // up to four other elements of the same look, to picture when the example is covered or cut off
+      if (el.dataset.dsxc !== g.node.slice(1) && (g.alts ??= 0) < 4) el.dataset.dsxa = `${g.node.slice(1)}-${g.alts++}`;
     }
     // fixed or sticky bars and what is inside them, for the scrolled state
     const bars = [...document.querySelectorAll('body *')].filter((e) => /fixed|sticky/.test(getComputedStyle(e).position) && e.getBoundingClientRect().width > innerWidth * 0.5 && e.getBoundingClientRect().height > 20 && e.checkVisibility());
@@ -324,19 +340,46 @@ try {
   // let entrance animations finish so nothing is caught at opacity 0; transitions stay off for steady state crops
   await evaluate(() => { const st = document.getElementById('dsx-still'); if (st) st.textContent = '*,*::before,*::after{transition:none!important}'; });
   await sleep(1500);
-  const place = (attr, key) => evaluate(async ({ attr, key }) => {
-    const el = document.querySelector(`[${attr}="${key}"]`); if (!el) return null;
+  const place = (attr, key, nth = 0) => evaluate(async ({ attr, key, nth }) => {
+    const el = document.querySelectorAll(`[${attr}="${key}"]`)[nth]; if (!el) return null;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // smooth-scroll scripts keep gliding after a scroll: wait until the element stops moving
     // some start gliding a moment after the scroll, so one still reading is not enough: wait for three in a row
     const settle = async () => { let b = el.getBoundingClientRect(), still = 0; for (let i = 0; i < 48 && still < 3; i++) { await wait(100); const n = el.getBoundingClientRect(); still = Math.abs(n.top - b.top) < 0.5 && Math.abs(n.left - b.left) < 0.5 ? still + 1 : 0; b = n; } return b; };
     // a Set: when <html> itself scrolls it is both the scrolling element and a scroller, and scrolling it twice overshoots
     const scrollers = [...new Set([document.scrollingElement, ...[...document.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 50 && e.clientHeight > innerHeight * 0.5)])];
+    // does the crop really show the element? Not when a parent with overflow cuts most of it away,
+    // or when something else is painted on top of it (a header, an image, a panel)
+    const shown = (el, b) => {
+      let v = { l: b.left, t: b.top, r: b.right, b: b.bottom }, mode = getComputedStyle(el).position;
+      for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+        const s = getComputedStyle(a);
+        // an absolute element escapes overflow up to its positioned parent, a fixed one up to a transformed one
+        const holds = mode === 'fixed' ? s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /paint|layout|strict|content/.test(s.contain)
+          : mode === 'absolute' ? s.position !== 'static' || s.transform !== 'none' || s.filter !== 'none' : true;
+        if (holds && (s.overflowX !== 'visible' || s.overflowY !== 'visible')) { const c = a.getBoundingClientRect(); v = { l: Math.max(v.l, c.left), t: Math.max(v.t, c.top), r: Math.min(v.r, c.right), b: Math.min(v.b, c.bottom) }; }
+        if (holds) mode = s.position === 'absolute' || s.position === 'fixed' ? s.position : 'static';
+      }
+      v = { l: Math.max(v.l, 0), t: Math.max(v.t, 0), r: Math.min(v.r, innerWidth), b: Math.min(v.b, innerHeight) };
+      if ((v.r - v.l) * (v.b - v.t) < b.width * b.height * 0.5 || v.r <= v.l || v.b <= v.t) return 'cut off';
+      // elementFromPoint skips pointer-events: none, which text often has: switch it on for the test
+      const pe = [...[el, ...el.querySelectorAll('*')]].map((e) => { const o = [e, e.style.getPropertyValue('pointer-events'), e.style.getPropertyPriority('pointer-events')]; e.style.setProperty('pointer-events', 'auto', 'important'); return o; });
+      const paints = (t) => { if (t instanceof SVGElement || /^(IMG|VIDEO|CANVAS|PICTURE|IFRAME)$/.test(t.tagName)) return true; const s = getComputedStyle(t), bg = s.backgroundColor; return s.backgroundImage !== 'none' || !(bg === 'transparent' || /,\s*0(\.0+)?\)$|\/\s*0(\.0+)?\)$/.test(bg)); };
+      let covered = 0; const by = [];
+      for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
+        const t = document.elementFromPoint(v.l + (v.r - v.l) * fx, v.t + (v.b - v.t) * fy);
+        if (t && !el.contains(t) && !t.contains(el) && paints(t)) { covered++; by.push(t.tagName.toLowerCase() + (t.classList[0] ? '.' + t.classList[0] : '') + ` "${(t.getAttribute('aria-label') || t.textContent).trim().slice(0, 24)}" at ${Math.round(t.getBoundingClientRect().left)},${Math.round(t.getBoundingClientRect().top)}`); }
+      }
+      for (const [e, val, pr] of pe) { if (val) e.style.setProperty('pointer-events', val, pr); else e.style.removeProperty('pointer-events'); }
+      return covered < 3 ? '' : `covered by ${[...new Set(by)].join(', ')}`;
+    };
     // inside a fixed or sticky bar (a header): go to the top, where such bars are shown
     let bar = null; for (let a = el; a && a !== document.body; a = a.parentElement) { const p = getComputedStyle(a).position; if ((p === 'fixed' || p === 'sticky') && a.getBoundingClientRect().height < innerHeight * 0.6) { bar = a; break; } }
     let b;
     if (bar) { for (const s of scrollers) s.scrollTo(0, 0); b = await settle(); }
-    else {
+    // a sticky bar further down the page (a tab bar inside a section) is not on screen at the top: scroll to it instead
+    if (bar && (b.bottom <= 0 || b.top >= innerHeight)) bar = null;
+    if (!bar) {
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
       for (let k = 0; k < 5; k++) {
         b = await settle();
@@ -351,30 +394,55 @@ try {
       if (+getComputedStyle(e).opacity < 1) { window.__dsxForced.push([e, e.style.getPropertyValue('opacity'), e.style.getPropertyPriority('opacity')]); e.style.setProperty('opacity', '1', 'important'); }
     }
     await wait(80); b = el.getBoundingClientRect();
-    return b.width > 0 && b.height > 0 && b.bottom > 0 && b.top < innerHeight ? { x: b.left, y: b.top, w: b.width, h: b.height, sx: visualViewport.pageLeft, sy: visualViewport.pageTop } : null;
-  }, { attr, key });
+    const why = shown(el, b); if (why) return { rejected: `${why}; element "${(el.getAttribute('aria-label') || el.textContent).trim().slice(0, 24)}" at ${Math.round(b.left)},${Math.round(b.top)}, scrolled ${Math.round(scrollY)}` };
+    return b.width > 0 && b.height > 0 && b.bottom > 0 && b.top < innerHeight ? { x: b.left, y: b.top, w: b.width, h: b.height, sx: visualViewport.pageLeft, sy: visualViewport.pageTop } : { rejected: `not on screen after scrolling; element at ${Math.round(b.left)},${Math.round(b.top)}, ${Math.round(b.width)}×${Math.round(b.height)}, scrolled ${Math.round(scrollY)}` };
+  }, { attr, key, nth });
   const shoot = async (r, pad, maxW, maxH) => {
     // under 4 px: visually hidden text (screen-reader only), nothing to see
-    if (!r || r.w < 4 || r.h < 4 || r.x < -1 || r.x + r.w > WIDTHS[0] + 1) return null;
+    if (r?.rejected) { lap(`no crop (${r.rejected})`); return null; }
+    if (!r) return null;
+    if (r.w < 4 || r.h < 4 || r.x < -1 || r.x + r.w > WIDTHS[0] + 1) { lap(`no crop (under 4 px or past the side of the screen: ${Math.round(r.x)},${Math.round(r.y)}, ${Math.round(r.w)}×${Math.round(r.h)})`); return null; }
     const x = Math.max(0, r.x - pad), y = Math.max(0, r.y - pad);
     // the clip is measured on screen but Chrome reads it in page coordinates, so add the scroll offset
     const clip = { x: x + r.sx, y: y + r.sy, width: Math.min(r.w + pad * 2, maxW, WIDTHS[0] - x), height: Math.min(r.h + pad * 2, maxH, 900 - y), scale: 1 };
     // a crop cut by the edge of the screen shows only a sliver: leave it out
-    if (clip.width < 4 || clip.height < 4 || clip.width < Math.min(r.w, maxW) * 0.9 || clip.height < Math.min(r.h, maxH) * 0.9) return null;
+    if (clip.width < 4 || clip.height < 4 || clip.width < Math.min(r.w, maxW) * 0.9 || clip.height < Math.min(r.h, maxH) * 0.9) { lap(`no crop (cut by the edge of the screen: ${Math.round(r.x)},${Math.round(r.y)}, ${Math.round(r.w)}×${Math.round(r.h)})`); return null; }
     const s = await send('Page.captureScreenshot', { format: 'webp', quality: 88, clip, captureBeyondViewport: false });
     return s.result?.data ? { src: 'data:image/webp;base64,' + s.result.data, w: Math.round(clip.width), h: Math.round(clip.height) } : null;
   };
   inv.shots = {};
   const unplace = () => evaluate(() => { for (const [e, v, p] of window.__dsxForced || []) { if (v) e.style.setProperty('opacity', v, p); else e.style.removeProperty('opacity'); } window.__dsxForced = []; });
-  for (const t of inv.text.slice(0, CROP_TEXT)) { inv.shots[t.node] = await shoot(await place('data-dsx', t.node), 6, 1000, 240); await unplace(); }
+  for (const t of inv.text.slice(0, CROP_TEXT)) {
+    let shot = await shoot(await place('data-dsx', t.node), 6, 1000, 240); await unplace();
+    // the example is hidden, covered or cut off: try up to three other elements with the same text style
+    for (let i = 0; !shot && i < 4; i++) {
+      const other = await evaluate(({ k, node, i }) => { const e = document.querySelectorAll(`[data-dsxk="${k}"]`)[i]; return e && e.dataset.dsx !== node ? [...e.childNodes].filter((x) => x.nodeType === 3).map((x) => x.textContent.trim()).join(' ').trim().slice(0, 40) : null; }, { k: t.k, node: t.node, i });
+      if (other === null) continue;
+      shot = await shoot(await place('data-dsxk', t.k, i), 6, 1000, 240); await unplace();
+      if (shot) shot.sample = other;
+    }
+    inv.shots[t.node] = shot;
+  }
   for (const c of marked.comps) {
-    const id = nodeOf.get(c.node); const r = await place('data-dsxc', c.node.slice(1)); if (!id || !r) { inv.shots[c.node] = { default: null, hover: null, 'focus-visible': null, active: null }; await unplace(); continue; }
+    const k = c.node.slice(1); let id = nodeOf.get(c.node), r = await place('data-dsxc', k), other = null;
+    if (r?.rejected) lap(`no crop for ${c.example} (${r.rejected})`);
+    // the example is covered or cut off: try other elements of the same look
+    for (let i = 0; (!r || r.rejected) && i < 4; i++) {
+      await unplace();
+      const q = (await send('DOM.querySelector', { nodeId: doc2.result.root.nodeId, selector: `[data-dsxa="${k}-${i}"]` })).result?.nodeId;
+      if (!q) break;
+      r = await place('data-dsxa', `${k}-${i}`);
+      if (r?.rejected) lap(`no crop for ${c.example}, other element ${i + 1} (${r.rejected})`);
+      if (r && !r.rejected) { id = q; other = await evaluate((key) => { const e = document.querySelector(`[data-dsxa="${key}"]`); return (e.getAttribute('aria-label') || e.textContent).trim().replace(/\s+/g, ' ').slice(0, 40); }, `${k}-${i}`); }
+    }
+    if (!id || !r || r.rejected) { inv.shots[c.node] = { default: null, hover: null, 'focus-visible': null, active: null }; await unplace(); continue; }
     const shots = { default: await shoot(r, 12, 1000, 200) };
     for (const [state, own, up] of [['hover', ['hover'], ['hover']], ['focus-visible', ['focus', 'focus-visible'], ['focus-within']], ['active', ['active', 'hover'], ['hover']]]) {
       const ups = ancestors(id); await force(id, own); for (const a of ups) await force(a, up); await sleep(80);
       shots[state] = await shoot(r, 12, 1000, 200);
       await force(id, []); for (const a of ups) await force(a, []);
     }
+    if (other !== null) shots.sample = other;
     inv.shots[c.node] = shots; await unplace();
   }
   lap('crops');
@@ -396,7 +464,7 @@ function format(ev) {
   const short = (sel) => (sel.length > 70 ? sel.slice(0, 67) + '…' : sel);
   const rootVal = new Map(ev.vars.map((v) => [v.name, v.computed]));
   const resolved = (v) => { const m = (v || '').match(/^var\((--[\w-]+)[^)]*\)$/); return m && rootVal.get(m[1]) ? ` = ${rootVal.get(m[1])}` : ''; };
-  const src = (s) => !s ? 'source not found' : (s.value && resolved(s.value) ? `${resolved(s.value).slice(3)} · ` : '') + (s.sheet === 'inline' ? `style attribute in the HTML${s.inherited ? ' (inherited)' : ''}` : `${s.inherited ? 'inherited from ' : ''}\`${short(s.selector)}\` in ${file(s.sheet)}${s.media ? ` @media ${s.media}` : ''}${s.via ? ` (via ${s.via})` : ''}`);
+  const src = (s) => !s ? 'source not found' : (s.value && resolved(s.value) ? `${resolved(s.value).slice(3)} · ` : '') + (s.sheet === 'inline' ? `style attribute in the HTML${s.inherited ? ' (inherited)' : ''}` : s.sheet === 'browser default' ? `browser default for \`${short(s.selector)}\`${s.inherited ? ' (inherited)' : ''}` : `${s.inherited ? 'inherited from ' : ''}\`${short(s.selector)}\` in ${file(s.sheet)}${s.media ? ` @media ${s.media}` : ''}${s.via ? ` (via ${s.via})` : ''}`) + (s.important ? ', marked !important' : '');
   const norm = (v) => { v = (v || '').toLowerCase().trim(); const m = v.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/); return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}` : v; };
   const pct = (w, total) => `${((100 * w) / total).toFixed(w / total < 0.01 ? 1 : 0)}%`;
   const px = (v) => `${+parseFloat(v).toFixed(1)}`;
@@ -526,7 +594,7 @@ function format(ev) {
     L.push(`  --text-${n}-weight: ${cw ?? 'normal'}; /* ${cs ? src(cs) : 'browser default'}${inline.size ? ` · in the HTML, style attributes set ${[...inline].map(([v, c]) => `${v} (${c}×)`).join(', ')}` : ''} */`);
     const ls = across(t, 'letter-spacing', `--text-${n}-letter-spacing`, t.src['letter-spacing']); if (ls && !/^(normal|0(px)?)$/.test(ls.value)) L.push(`  --text-${n}-letter-spacing: ${ls.value}; /* ${src(ls)} */`);
     const tt = t.src['text-transform']; if (tt && tt.value !== 'none') L.push(`  --text-${n}-transform: ${tt.value}; /* ${src(tt)} */`);
-    ev.sum.type.push({ name: n, node: t.node, sample: t.sample, share: pct(g.chars, chars), at: W.map((w) => [w, t.at[w]?.shown ? `${px(t.at[w].size)}/${px(t.at[w].lh)}` : null]), size: fs?.value, lh: lh?.value, weight: cw ?? 'normal', family: (t.src['font-family']?.value || '').split(',')[0].replace(/["']/g, ''), ls: ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null, transform: tt && tt.value !== 'none' ? tt.value : null });
+    ev.sum.type.push({ name: n, node: t.node, sample: t.sample, share: pct(g.chars, chars), at: W.map((w) => [w, t.at[w]?.shown ? `${px(t.at[w].size)}/${px(t.at[w].lh)}` : null]), size: fs?.value, lh: lh?.value, weight: cw ?? 'normal', family: (t.src['font-family']?.value || '').split(',')[0].replace(/["']/g, ''), ls: ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null, transform: tt && tt.value !== 'none' ? tt.value : null, ...(() => { const k = t.key.split(' | '), w = cw ?? 'normal', l = ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null; const open = (v, c) => v && c && v !== c && /var\(|inherit|calc\(|env\(|initial|unset/.test(v); return { ...(open(String(w), k[2]) ? { weightComputed: k[2] } : {}), ...(open(l, k[4]) ? { lsComputed: k[4] } : {}) }; })() });
   }
 
   // ---- Global variables (spacing, type scale and others), with px at each width
@@ -579,7 +647,7 @@ function format(ev) {
 function formatComponents(ev) {
   const file = (u) => (u || '?').split('/').pop().split('?')[0];
   const short = (sel) => (sel.length > 60 ? sel.slice(0, 57) + '…' : sel);
-  const where = (s) => s.sheet === 'inline' ? 'style attribute' : `${s.inherited ? 'inherited from ' : ''}\`${short(s.selector)}\` in ${file(s.sheet)}${s.media ? ` @media ${s.media}` : ''}`;
+  const where = (s) => (s.sheet === 'inline' ? 'style attribute' : s.sheet === 'browser default' ? `browser default for \`${short(s.selector)}\`` : `${s.inherited ? 'inherited from ' : ''}\`${short(s.selector)}\` in ${file(s.sheet)}${s.media ? ` @media ${s.media}` : ''}`) + (s.important ? ', marked !important' : '');
   const OUTLINE = /^outline-(width|color|offset)$/, BORDER = /^border-top-(style|color)$/;
   // keep declarations an author wrote; drop border and outline parts that draw nothing
   const clean = (props, ctx) => Object.fromEntries(Object.entries(props).filter(([p, v]) => {
@@ -659,8 +727,8 @@ function digest(ev) {
   return {
     url: ev.url, title: ev.title, date: ev.date.slice(0, 10), widths: ev.widths,
     colours: [...S.colours].sort((a, b) => b.share - a.share).map(({ hex, name, declared, use }) => ({ hex, variable: name, declared: name ? declared : null, use })),
-    type: S.type.map(({ name, node, family, weight, size, lh, ls, transform, at, share, sample }) => ({ name: `--text-${name}`, picture: !!ev.shots[node], family, weight, size, lineHeight: lh, letterSpacing: ls, transform, px: Object.fromEntries(at.map(([w, v]) => [w, v ? { size: +v.split('/')[0], lineHeight: +v.split('/')[1] } : null])), share, sample })),
-    components: S.components.map(({ example, node, count, samples, focus, activeSameAsHover, states }) => ({ example, count, samples, picture: !!ev.shots[node]?.default, keyboardFocus: focus, activeSameAsHover: !!activeSameAsHover, states: Object.fromEntries(states.map((x) => [x.state, x.lines.map((l) => l.split(' /*')[0].trim())])) })),
+    type: S.type.map(({ name, node, family, weight, weightComputed, size, lh, ls, lsComputed, transform, at, share, sample }) => ({ name: `--text-${name}`, picture: !!ev.shots[node], ...(ev.shots[node]?.sample ? { pictureShows: ev.shots[node].sample } : {}), family, weight, ...(weightComputed ? { weightComputed } : {}), size, lineHeight: lh, letterSpacing: ls, ...(lsComputed ? { letterSpacingComputed: lsComputed } : {}), transform, px: Object.fromEntries(at.map(([w, v]) => [w, v ? { size: +v.split('/')[0], lineHeight: +v.split('/')[1] } : null])), share, sample })),
+    components: S.components.map(({ example, node, count, samples, focus, activeSameAsHover, states }) => ({ example, count, samples, picture: !!ev.shots[node]?.default, ...(ev.shots[node]?.sample !== undefined ? { pictureShows: ev.shots[node].sample } : {}), keyboardFocus: focus, activeSameAsHover: !!activeSameAsHover, states: Object.fromEntries(states.map((x) => [x.state, x.lines.map((l) => l.split(' /*')[0].trim())])) })),
     spacing: Object.fromEntries(S.spacing.map((k) => [k.kind, k.values.map(([px, elements]) => ({ px, elements }))])),
     radius: ev.radius.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
     shadows: ev.shadow.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
@@ -671,7 +739,7 @@ function digest(ev) {
 // ---------- 9. summary.html: the design system at a glance ----------
 function formatSummary(ev) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const img = (s, alt) => s ? `<img src="${s.src}" width="${s.w}" height="${s.h}" alt="${esc(alt)}">` : s === undefined ? `<p class="muted">no image: only the ${CROP_TEXT} most used text styles are cropped</p>` : '<p class="muted">no image: the element is hidden, off screen or cut off (visually hidden text, a carousel or a closed menu)</p>';
+  const img = (s, alt) => s ? `<img src="${s.src}" width="${s.w}" height="${s.h}" alt="${esc(alt)}">` : s === undefined ? `<p class="muted">no image: only the ${CROP_TEXT} most used text styles are cropped</p>` : '<p class="muted">no image: the element is hidden, covered by another element, off screen or cut off (visually hidden text, a carousel or a closed menu)</p>';
   const decl = (line) => esc(line.split(' /*')[0]);
   const S = ev.sum, W = ev.widths;
   const sameColour = (d, hex) => { d = d.toLowerCase().trim(); const m = d.match(/^rgba?\((\d+)[ ,]+(\d+)[ ,]+(\d+)\)$/); if (m) d = '#' + m.slice(1, 4).map((n) => (+n).toString(16).padStart(2, '0')).join(''); return d.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3') === hex; };
@@ -690,11 +758,11 @@ function formatSummary(ev) {
       <li>
         <div class="spec">
           <h3><code>--text-${esc(t.name)}</code></h3>
-          <p>${esc(t.family)} · weight ${esc(t.weight)}${t.ls ? ` · tracking ${esc(t.ls)}` : ''}${t.transform ? ` · ${esc(t.transform)}` : ''}</p>
+          <p>${esc(t.family)} · weight ${esc(t.weight)}${t.weightComputed ? ` = ${esc(t.weightComputed)}` : ''}${t.ls ? ` · tracking ${esc(t.ls)}${t.lsComputed ? ` = ${esc(t.lsComputed)}` : ''}` : ''}${t.transform ? ` · ${esc(t.transform)}` : ''}</p>
           <p>size ${esc(t.size)} · line height ${esc(t.lh)}</p>
           <p class="muted">${t.at.map(([w, v]) => `${w}: ${v ?? 'not shown'}`).map(esc).join(' · ')} px · ${esc(t.share)} of text</p>
         </div>
-        <figure>${img(ev.shots[t.node], t.sample)}</figure>
+        <figure>${img(ev.shots[t.node], ev.shots[t.node]?.sample ?? t.sample)}${ev.shots[t.node]?.sample ? `<figcaption class="muted">another element with this style, “${esc(ev.shots[t.node].sample)}”: the example is hidden or cut off</figcaption>` : ''}</figure>
       </li>`).join('');
   const components = S.components.map((c) => {
     const shots = ev.shots[c.node] || {};
@@ -710,7 +778,7 @@ function formatSummary(ev) {
     return `
       <article>
         <h3><code>${esc(c.example)}</code></h3>
-        <p class="muted">${c.count}× on the page${c.samples.length ? ` · ${c.samples.map((x) => `“${esc(x)}”`).join(', ')}` : ''}${c.variants.length > 1 ? ` · ${c.variants.length} colour variants` : ''}${c.activeSameAsHover ? ' · :active looks the same as :hover' : ''}</p>
+        <p class="muted">${c.count}× on the page${c.samples.length ? ` · ${c.samples.map((x) => `“${esc(x)}”`).join(', ')}` : ''}${c.variants.length > 1 ? ` · ${c.variants.length} colour variants` : ''}${c.activeSameAsHover ? ' · :active looks the same as :hover' : ''}${shots.sample !== undefined ? ` · pictured: another element with this look${shots.sample ? `, “${esc(shots.sample)}”` : ''}, as the example is covered or cut off` : ''}</p>
         ${c.focus === 'none' ? '<p class="flag">Keyboard focus shows nothing.</p>' : c.focus !== 'shown' ? `<p class="muted">Keyboard focus is ${esc(c.focus)}.</p>` : ''}
         <div class="states">${states}
         </div>

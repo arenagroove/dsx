@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3 (2026-12-18)
+
+- Pictures are checked: a crop is left out when its element is mostly cut away by a parent that hides overflow, or covered by something drawn on top of it (a cookie banner, a header, another slide). Wrong pictures found this way: the GitHub button on mui.com showed the cookie banner; a text style on gamomat.berlin showed the line above it.
+- When the example element cannot be shown, dsx pictures up to four other elements with the same text style or look, and says so (`pictureShows` in `summary.json`).
+- Elements in a sticky bar further down the page, such as a tab bar inside a section, are scrolled to instead of looked for at the top of the page. On tailwindcss.com, pictures went from 60 to 68.
+- `!important` is no longer part of values: `800 !important` is now `800`, and the citation says "marked !important".
+- Variables in stylesheets attached by script (`document.adoptedStyleSheets`) are read.
+- A winning `inherit`, often from a CSS reset rule, is followed up to the rule that sets the value. On linear.app, text sizes, weights and line heights had been reported as `inherit`.
+- Values set only by the browser's own stylesheet are cited as such ("browser default for `h2`"), instead of being credited to a rule of the site's further up the page or having no source.
+- Where a weight or letter spacing is written as `var(...)` or `inherit`, the summary also gives the value it comes to.
+- Corner radii in rules added by script (CSS-in-JS, such as MUI's) are traced: Chrome lists only the four corners there, not `border-radius`. On mui.com, radii with no source went from 14 to 8.
+- `DSX_DEBUG=1` also prints why each crop was left out.
+- The temporary Chrome profile is deleted with retries: on Windows, one run in about thirty today left its profile behind, most likely because Chrome still held its files.
+
 ## 0.1.2 (2026-12-18)
 
 - Pictures on sites where `<html>` itself scrolls: dsx scrolled such pages twice for each correction, so they swung past the element and the crop caught the wrong place. On gamomat.berlin the summary went from 32 pictures, most of them wrong, and 25 missing, to 56 pictures and 1 missing; the run went from 4 min 10 s to 98 s. The other tested sites kept the same number of pictures, or one more.

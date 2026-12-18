@@ -27,13 +27,13 @@ npx github:arenagroove/dsx https://example.com
 
 - npx downloads dsx from GitHub the first time, asks you to confirm, and keeps it in its cache for later runs. There is nothing else to install.
 - Results go to a folder named `dsx-out` in the current folder. To choose the folder, add it after the address: `npx github:arenagroove/dsx https://example.com my-folder`.
-- dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 to 100 seconds, and 3 to 5 minutes on tailwindcss.com, whose stylesheets are very large.
+- dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 seconds to 2½ minutes, and 3 to 5 minutes on tailwindcss.com, whose stylesheets are very large.
 - Then open `summary.html` from the results folder in your browser.
 
 Options:
 
 - If Chrome is installed somewhere unusual, set `CHROME_PATH` to its full path before running.
-- Set `DSX_DEBUG=1` to print the time each step takes.
+- Set `DSX_DEBUG=1` to print the time each step takes, and why any crop was left out.
 
 You can also clone this repository and run `node dsx.mjs https://example.com`.
 
@@ -76,7 +76,7 @@ You can also start it directly by typing `/dsx https://example.com`.
 What happens next:
 
 1. Claude asks your permission to run `npx --yes github:arenagroove/dsx https://example.com dsx-out/example.com`, unless you have already allowed it. This downloads dsx from GitHub on the first run, then starts it.
-2. dsx works for 40 to 100 seconds, or a few minutes on very large sites.
+2. dsx works for 40 seconds to 2½ minutes, or up to 5 minutes on very large sites.
 3. Claude reads one file, `dsx-out/example.com/summary.json`, and tells you:
    - the main colours, with their variable names and what they are used for;
    - the type scale: each text style's size and weight;
@@ -94,10 +94,10 @@ These are estimates, worked out from the file sizes on the five tested sites at 
 | The skill's one-line description | In every session, once the skill is installed | about 110 |
 | The whole skill file | When you ask for a design system | about 850 |
 | The command and dsx's one-line result | Each run | about 100 |
-| `summary.json` | Each run | about 2,300 to 11,200 (9 to 45 KB) |
+| `summary.json` | Each run | about 2,300 to 11,700 (9 to 47 KB) |
 | Claude's report to you | Each run | about 500 to 1,000 |
 
-That is about 4,000 to 13,000 tokens for each site, plus whatever your session already holds. The skill tells Claude not to open `summary.html` or `evidence.json`. Each of those is 0.2 to 1.2 MB, which would be hundreds of thousands of tokens.
+That is about 4,000 to 14,000 tokens for each site, plus whatever your session already holds. The skill tells Claude not to open `summary.html` or `evidence.json`. Each of those is 0.2 to 1.2 MB, which would be hundreds of thousands of tokens.
 
 ### What it does on your computer
 
@@ -113,7 +113,8 @@ That is about 4,000 to 13,000 tokens for each site, plus whatever your session a
   - Each component in its default, hover, focus-visible and active states, as crops, with the declarations that change.
   - Spacing, corners and shadows, and breakpoints.
   - Crops are taken with transitions switched off, after entrance animations have had time to finish. Where the element, anything inside it or a parent is still drawn below full opacity, it is shown at opacity 1 for the crop.
-- `summary.json`: the same content as `summary.html` without the pictures, small enough for an AI agent to read whole. It also records which text styles and components have no picture.
+  - Before each crop, dsx checks that the element is not mostly cut away by a parent that hides overflow, and not covered by something else drawn on top of it, such as a header, a cookie banner or another slide. If it is, dsx pictures up to four other elements with the same text style or look instead, and says so under the picture. If none of them can be shown either, there is no picture.
+- `summary.json`: the same content as `summary.html` without the pictures, small enough for an AI agent to read whole. It also records which text styles and components have no picture (`picture: false`), and, where the picture shows another element with the same style, that element's text (`pictureShows`). Where a weight or letter spacing is written as `var(...)` or `inherit`, the value it comes to is given too (`weightComputed`, `letterSpacingComputed`).
 - `tokens.css`
   - The 40 most used text colours and 40 most used background colours, under the site's own variable names where it has them, with their share of all text and all painted background on the page.
   - Font families, and every text style used on at least three elements or for 0.3% of the text, with size, line height, weight, letter-spacing and the px value at 1280, 768 and 390 px wide.
@@ -135,20 +136,23 @@ It opens the page in headless Chrome and talks to it over the DevTools protocol.
 
 ## Tested on
 
-- igmfassaden.de, apple.com, tailwindcss.com, mui.com and stripe.com, December 2026, on Windows. Values spot-checked against each site's CSS matched.
-- gamomat.berlin, a WordPress site from 2020 that scrolls its content with its own script. Colours, fonts and sizes matched its CSS; 12 of its 13 text-style pictures show the right text.
+Eleven sites, December 2026, on Windows: igmfassaden.de, apple.com, tailwindcss.com, mui.com, stripe.com, gamomat.berlin (a WordPress site from 2020 that scrolls its content with its own script), gov.uk, en.wikipedia.org, lessrain.com, linear.app and webflow.com.
+
+- Values spot-checked against each site's CSS matched.
+- Every text size written in px or rem was compared with the size measured on the page: 107 of 108 matched. The other one is a 14 px base size with a media query for 17 px from 1069 px, which `tokens.css` writes as such.
+- On gov.uk, which has strong focus styles, every link and button was found to show keyboard focus; on gamomat.berlin, none does, which its CSS confirms.
+- Every crop dsx left out on these sites was checked against its reason (`DSX_DEBUG=1`): text hidden for screen readers, elements cut off in carousels and animations, and elements under a cookie banner or another slide.
 - The skill's instructions were followed by Claude in Claude Code's desktop app on Windows, with dsx run from a local copy of this repository: Claude ran it, read only `summary.json` and wrote the report from it. The `npx` route was checked up to dsx starting, but not through a full run.
 
 ## Known limits
 
 - It reads one URL; it cannot work from a screenshot or an image.
 - Menus and overlays opened by a click are not captured.
-- Elements in carousels, closed menus or visually hidden text get no crop in `summary.html`, and neither do text styles beyond the 60 most used.
+- A text style or component gets no picture when none of its elements can be seen: only in carousels, closed menus or visually hidden text. Text styles beyond the 60 most used get none either.
 - States are read at 1280 px only, for the 14 most common component looks.
-- Content inside shadow DOM (web components) is not read, and variables set in stylesheets attached by script (`adoptedStyleSheets`) are missed.
+- Content inside shadow DOM (web components) is not read.
 - Crops show faded elements at full opacity, including ones the design makes semi-transparent on purpose.
-- dsx does not check that a crop shows the element it is meant to show. On gamomat.berlin one text-style picture is an empty box, and `summary.json` still lists it as having a picture.
-- Values the site marks `!important` keep that mark in `tokens.css` and `summary.json`, for example `800 !important`.
+- The picture check finds elements cut off by a parent or covered by another element. It cannot tell when text is drawn in the same colour as what is behind it, or hidden by a mask or `clip-path`.
 - Text sizes are compared at three widths only, so a rule that applies only between them (for example from 800 to 1000 px) is missed.
 - Text-style names come from CSS selectors and still need a person to say which is "body" or "primary".
 - Colour names are the site's variables for that value; where a site gives one colour several names, the one dsx picks may not be the most meaningful.
