@@ -56,10 +56,16 @@ const evaluate = async (fn, arg) => {
   if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 500));
   return r.result.result.value;
 };
-const cleanup = () => { closing = true; try { ws.close(); } catch {} chrome.kill(); // on Windows Chrome can hold files a moment after closing: retry the delete for up to 2 s
-  setTimeout(() => { try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {} }, 500); };
+// Close Chrome, wait until it has exited, then delete the profile (about 3,500 files). On Windows Chrome's helper
+// processes can hold files a moment longer, so the delete is retried for up to 10 s.
+const exited = new Promise((r) => chrome.once('exit', r));
+const cleanup = async () => {
+  closing = true; try { ws.close(); } catch {} chrome.kill();
+  await Promise.race([exited, sleep(5000)]);
+  for (let i = 0; i < 40; i++) { try { rmSync(profile, { recursive: true, force: true }); return; } catch { await sleep(250); } }
+};
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup(); setTimeout(() => process.exit(130), 600); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { cleanup().finally(() => process.exit(130)); });
 const T0 = Date.now(); const lap = (l) => process.env.DSX_DEBUG && console.error(l, ((Date.now() - T0) / 1000).toFixed(1));
 try {
   await send('Page.enable');
@@ -84,16 +90,51 @@ try {
 
   lap('sheets read');
   // ---------- 1. Inventory of the page at the first width ----------
-  const inv = await evaluate((sheetText) => {
+  const inv = await evaluate(async (sheetText) => {
     const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d', { willReadFrequently: true });
-    const hex = (c) => {
+    const rgba = (c) => {
       if (!c || c === 'transparent' || !CSS.supports('color', c)) return null;
       let r, g, b, a = 1; const m = c.match(/^rgba?\(([^)]+)\)$/);
       if (m) [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
       else { cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; [r, g, b] = d; a = d[3] / 255; }
-      if (a === 0) return null;
-      const h = '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
-      return a < 1 ? `${h} @${+a.toFixed(2)}` : h;
+      return a === 0 ? null : [r, g, b, a];
+    };
+    const hexOf = (v) => '#' + v.slice(0, 3).map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
+    const hex = (c) => { const v = rgba(c); return !v ? null : v[3] < 1 ? `${hexOf(v)} @${+v[3].toFixed(2)}` : hexOf(v); };
+    // Contrast: the colour under a point, from an element up through its parents: each parent's background where its
+    // box is under the point, and a ::before or ::after that covers it (an overlay), until one is opaque (white at the
+    // root). colour is null when a picture or gradient is part of it, or when see-through layers end in a fixed bar
+    // smaller than the screen, over content that scrolls. base is the parent whose opaque background ended the walk.
+    const blend = (top, under) => top.slice(0, 3).map((x, i) => x * top[3] + under[i] * (1 - top[3]));
+    // an overlay counts only when it is drawn now (a hover layer often waits at opacity 0)
+    const pseudoCover = (e, box, which) => { const p = getComputedStyle(e, which); if (p.content === 'none' || p.content === 'normal' || p.display === 'none' || p.visibility === 'hidden' || +p.opacity < 0.05 || /^matrix\(0,|^matrix\([^,]+, [^,]+, [^,]+, 0,/.test(p.transform)) return null; const w = parseFloat(p.width), h = parseFloat(p.height); return w >= box.width * 0.9 && h >= box.height * 0.9 ? p : null; };
+    const under = (el, x, y) => {
+      const stack = [];
+      for (let e = el; e; e = e.parentElement) {
+        const cs = getComputedStyle(e), box = e.getBoundingClientRect(), root = e === document.body || e === document.documentElement;
+        if (root || (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)) {
+          for (const which of ['::after', '::before']) { const p = pseudoCover(e, box, which); if (!p) continue; if (p.backgroundImage !== 'none') return { colour: null, base: e }; const c = rgba(p.backgroundColor); if (c) c[3] *= +p.opacity; if (c) { stack.push(c); if (c[3] >= 1) return { colour: stack.reduceRight((u, t) => blend(t, u), c.slice(0, 3)), base: e }; } }
+          if (cs.backgroundImage !== 'none') return { colour: null, base: e };
+          const c = rgba(cs.backgroundColor); if (c) { stack.push(c); if (c[3] >= 1) return { colour: stack.slice(0, -1).reduceRight((u, t) => blend(t, u), c.slice(0, 3)), base: e }; }
+        }
+        if (cs.position === 'fixed' && box.height < innerHeight * 0.9) return { colour: null, base: e };
+      }
+      return { colour: stack.reduceRight((u, t) => blend(t, u), [255, 255, 255]), base: null };
+    };
+    const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const textItems = [], layers = [];
+    // where the element's own text is drawn (an element's box can be far wider than its text)
+    const ownBox = (el) => { const t = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()); const rg = document.createRange(); rg.setStartBefore(t[0]); rg.setEndAfter(t[t.length - 1]); return rg.getBoundingClientRect(); };
+    // the part of a picture its parents that hide overflow leave showing, or null
+    const clipped = (el, r, self = false) => {
+      let [l, t, rt, b] = [r.left, r.top, r.right, r.bottom];
+      for (let e = self ? el : el.parentElement; e && e !== document.body; e = e.parentElement) {
+        const s = getComputedStyle(e); if (s.overflow === 'visible') continue;
+        const q = e.getBoundingClientRect(); l = Math.max(l, q.left); t = Math.max(t, q.top); rt = Math.min(rt, q.right); b = Math.min(b, q.bottom);
+        if (rt - l < 1 || b - t < 1) return null;
+      }
+      return { left: l, top: t, right: rt, bottom: b };
     };
     const visible = (el, r) => r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true }) && +getComputedStyle(el).opacity > 0.05;
     const isHash = (c) => /^(css|sc|jsx|emotion|svelte)-[\w]{4,}$/i.test(c) || /__[\w-]{5,}$/.test(c) || (/\d/.test(c) && /^[a-z0-9_]{5,10}$/i.test(c));
@@ -113,7 +154,13 @@ try {
         // every element of a text style is tagged, so a visible one can be pictured when the example is hidden
         const tv = text.get(key); tv.k ??= String(text.size); el.dataset.dsxk = tv.k;
         const c = hex(cs.color); if (c) { add(color, c, own.length, el); if (el.style.color) color.get(c).inline = (color.get(c).inline || 0) + own.length; }
+        const fill = rgba(cs.webkitTextFillColor || cs.color);
+        // contrast counts only text a visitor sees: not inside a parent at opacity 0 (a reveal not yet played)
+        if (fill && el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) textItems.push({ el, r: ownBox(el), fill, chars: own.length, sample: own.slice(0, 40), large: parseFloat(cs.fontSize) >= 24 || (parseFloat(cs.fontSize) >= 18.66 && +cs.fontWeight >= 700) });
       }
+      // pictures and coloured boxes, which may be laid under text that is not inside them (a header's background layer)
+      const picture = /^(img|video|canvas)$/i.test(el.tagName) || cs.backgroundImage !== 'none';
+      if ((picture || rgba(cs.backgroundColor)) && el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) { const v = clipped(el, r); if (v) layers.push({ el, r: v, picture }); }
       const b = hex(cs.backgroundColor); if (b) { add(bg, b, r.width * r.height, el); if (el.style.backgroundColor) bg.get(b).inline = (bg.get(b).inline || 0) + r.width * r.height; }
       for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
         if (parseFloat(cs[`border${side}Width`]) > 0 && cs[`border${side}Style`] !== 'none') { const c = hex(cs[`border${side}Color`]); if (c) add(border, `${cs[`border${side}Width`]} ${c}`, 1, el); }
@@ -124,10 +171,46 @@ try {
       if (cs.borderRadius !== '0px') add(radius, cs.borderRadius, 1, el);
       if (cs.boxShadow !== 'none') add(shadow, cs.boxShadow, 1, el);
     }
+    // Each text colour on the colour behind it. Text over a picture or gradient (its own background, an ancestor's,
+    // or an image laid under it), or on a see-through fixed bar, is counted apart: the colour behind it is not one colour.
+    const pairs = new Map(); let onPicture = 0, measured = 0;
+    for (const t of textItems) {
+      // text mostly cut away by a parent that hides overflow is not seen (the hidden rows of a slot-machine effect)
+      const seen = clipped(t.el, t.r, true); if (!seen || (seen.right - seen.left) * (seen.bottom - seen.top) < 0.5 * t.r.width * t.r.height) continue;
+      if (t.r.bottom + scrollY <= 0) continue; // above the top of the page (a menu slid out of view)
+      const cx2 = (seen.left + seen.right) / 2, cy = (seen.top + seen.bottom) / 2;
+      // the nearest parent that paints over everything under it; a box laid under the text after it (in the
+      // document) paints over that parent's background, so the last such box is what the text sits on
+      const own = under(t.el, cx2, cy), base = own.base;
+      let layer = null;
+      for (const L of layers) {
+        if (L.el === t.el || L.el.contains(t.el) || t.el.contains(L.el) || cx2 < L.r.left || cx2 > L.r.right || cy < L.r.top || cy > L.r.bottom) continue;
+        if (!(L.el.compareDocumentPosition(t.el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        if (base && !base.contains(L.el) && !(base.compareDocumentPosition(L.el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        if (!layer || layer.el.compareDocumentPosition(L.el) & Node.DOCUMENT_POSITION_FOLLOWING) layer = L;
+      }
+      const bgc = layer ? (layer.picture ? null : under(layer.el, cx2, cy).colour) : own.colour;
+      if (!bgc) { onPicture += t.chars; continue; }
+      measured += t.chars;
+      const fg = t.fill[3] < 1 ? blend(t.fill, bgc) : t.fill.slice(0, 3);
+      const key = `${hex(`rgba(${t.fill.join(',')})`)} on ${hexOf(bgc)}`;
+      const v = pairs.get(key) || { text: hex(`rgba(${t.fill.join(',')})`), background: hexOf(bgc), ratio: ratio(fg, bgc), chars: 0, normalChars: 0, top: 0 };
+      v.chars += t.chars; if (!t.large) v.normalChars += t.chars;
+      if (t.chars > v.top) Object.assign(v, { top: t.chars, sample: t.sample, node: mark(t.el) });
+      pairs.set(key, v);
+    }
+    const contrast = { pairs: [...pairs.values()].sort((a, b) => b.chars - a.chars), measured, onPicture };
     // Custom properties as declared in the stylesheets, and how often each is used.
-    const vars = new Map(); const uses = new Map(); const media = new Map(); const blocked = [];
+    const vars = new Map(); const uses = new Map(); const media = new Map(); const blocked = [], declaredFaces = [];
+    const fontWeight = (w) => ({ normal: '400', bold: '700' })[w] || w || '400';
     const walk = (rules, href, cond) => {
       for (const rule of rules) {
+        if (rule instanceof CSSFontFaceRule) {
+          const st = rule.style, u = (st.getPropertyValue('src').match(/url\(\s*["']?([^"')]+)/) || [])[1];
+          let file = u || null; try { if (u) file = new URL(u, /^https?:/.test(href) ? href : location.href).href; } catch {}
+          declaredFaces.push({ family: st.getPropertyValue('font-family').replace(/["']/g, '').trim(), weight: fontWeight(st.getPropertyValue('font-weight').trim()), style: st.getPropertyValue('font-style').trim() || 'normal', file });
+          continue;
+        }
         if (rule.cssRules && rule.media) { const c = rule.media.mediaText; media.set(c, (media.get(c) || 0) + 1); walk(rule.cssRules, href, c); continue; }
         if (rule.cssRules && !rule.style) { walk(rule.cssRules, href, cond); continue; }
         if (!rule.style) continue;
@@ -141,11 +224,24 @@ try {
     // stylesheets a script attached to the document (adoptedStyleSheets) are read too
     for (const s of document.adoptedStyleSheets || []) { try { walk(s.cssRules, '(constructed stylesheet)', null); } catch {} }
     for (const s of document.styleSheets) { try { walk(s.cssRules, s.href || '(inline <style>)', null); } catch { if (sheetText[s.href]) { try { const c = new CSSStyleSheet(); c.replaceSync(sheetText[s.href].replace(/@import[^;]+;/g, '')); walk(c.cssRules, s.href, null); continue; } catch {} } blocked.push(s.href); } }
+    // Font faces: every face the page knows (document.fonts, also those added by script or @import), with its
+    // file from the @font-face rule; "downloaded" is the browser's own status, after the fonts in use have loaded.
+    await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]);
+    const fetched = new Set(performance.getEntriesByType('resource').map((e) => e.name));
+    const faces = new Map();
+    for (const f of document.fonts) {
+      const family = f.family.replace(/["']/g, ''), weight = fontWeight(f.weight), style = f.style, key = `${family}|${weight}|${style}`;
+      const files = declaredFaces.filter((d) => d.family === family && d.weight === weight && d.style === style && d.file).map((d) => d.file);
+      const v = faces.get(key) || { family, weight, style, downloaded: false, file: null };
+      v.downloaded ||= f.status === 'loaded';
+      v.file = files.find((u) => fetched.has(u)) || v.file || files[0] || null;
+      faces.set(key, v);
+    }
     const rootCS = getComputedStyle(document.documentElement);
     const varList = [...vars].map(([name, decl]) => ({ name, decl, computed: rootCS.getPropertyValue(name).trim(), hex: (() => { const v = rootCS.getPropertyValue(name).trim(); return v && !/^-?[\d.]+$/.test(v) ? hex(v) : null; })(), uses: uses.get(name) || 0 }));
     const sort = (m, max = 1e9) => [...m.values()].sort((a, b) => b.weight - a.weight).slice(0, max);
     const total = (m) => [...m.values()].reduce((a, v) => a + v.weight, 0);
-    return { readViaDevTools: Object.keys(sheetText).length, title: document.title, text: sort(text), color: sort(color, 40), bg: sort(bg, 40), colorTotal: total(color), bgTotal: total(bg), border: sort(border), radius: sort(radius), shadow: sort(shadow), space: sort(space), vars: varList, media: [...media].map(([q, n]) => ({ q, n })), blocked };
+    return { readViaDevTools: Object.keys(sheetText).length, title: document.title, text: sort(text), color: sort(color, 40), bg: sort(bg, 40), colorTotal: total(color), bgTotal: total(bg), border: sort(border), radius: sort(radius), shadow: sort(shadow), space: sort(space), vars: varList, fonts: [...faces.values()], contrast, media: [...media].map(([q, n]) => ({ q, n })), blocked };
   }, sheetText);
 
   lap('inventory');
@@ -454,7 +550,7 @@ try {
   writeFileSync(join(outDir, 'summary.html'), formatSummary(evidence));
   writeFileSync(join(outDir, 'summary.json'), JSON.stringify(digest(evidence), null, 1));
   console.log(`read through DevTools ${inv.readViaDevTools}, text styles ${inv.text.length}, text colours ${inv.color.length}, backgrounds ${inv.bg.length}, custom properties ${inv.vars.length}, blocked sheets ${inv.blocked.length}`);
-} finally { cleanup(); }
+} finally { await cleanup(); }
 
 
 // ---------- 4. tokens.css: every value with where it came from ----------
@@ -721,6 +817,24 @@ function formatComponents(ev) {
   return L.join('\n') + '\n';
 }
 
+// font faces grouped by family: families the page downloaded first, faces by weight
+// contrast pairs worth showing: those above half a percent of text, and every one below the WCAG AA minimum
+// (WCAG compares the ratio unrounded, 4.499:1 fails 4.5:1; it is shown rounded down to one decimal)
+function contrastPairs(ev) {
+  const c = ev.contrast || { pairs: [], measured: 0, onPicture: 0 }, all = c.measured + c.onPicture || 1;
+  const pct = (n) => { const p = (100 * n) / all; return `${p >= 1 ? Math.round(p) : p.toFixed(1)}%`; };
+  const pairs = c.pairs.map((p) => ({ ...p, largeTextOnly: !p.normalChars, aa: p.ratio >= (p.normalChars ? 4.5 : 3), share: pct(p.chars), part: p.chars / all }))
+    .filter((p) => p.part >= 0.005 || !p.aa).slice(0, 30);
+  return { pairs, onPicture: pct(c.onPicture), left: c.pairs.length - pairs.length };
+}
+
+function fontFamilies(ev) {
+  const fam = new Map();
+  for (const f of ev.fonts || []) { if (!fam.has(f.family)) fam.set(f.family, []); fam.get(f.family).push(f); }
+  return [...fam].map(([family, faces]) => ({ family, faces: faces.sort((a, b) => parseFloat(a.weight) - parseFloat(b.weight) || (a.style !== 'normal') - (b.style !== 'normal') || a.style.localeCompare(b.style)) }))
+    .sort((a, b) => b.faces.some((f) => f.downloaded) - a.faces.some((f) => f.downloaded) || a.family.localeCompare(b.family));
+}
+
 // ---------- summary.json: summary.html as data, small enough for an AI agent to read whole ----------
 function digest(ev) {
   const S = ev.sum;
@@ -732,6 +846,8 @@ function digest(ev) {
     spacing: Object.fromEntries(S.spacing.map((k) => [k.kind, k.values.map(([px, elements]) => ({ px, elements }))])),
     radius: ev.radius.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
     shadows: ev.shadow.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
+    contrast: (({ pairs, onPicture }) => ({ pairs: pairs.map(({ text, background, ratio, aa, largeTextOnly, share, sample }) => ({ text, background, ratio: Math.floor(ratio * 10) / 10, aa, ...(largeTextOnly ? { largeTextOnly } : {}), share, sample })), notMeasured: onPicture }))(contrastPairs(ev)),
+    fonts: fontFamilies(ev).map(({ family, faces }) => ({ family, faces: faces.map(({ weight, style, downloaded, file }) => ({ weight, style, downloaded, file })) })),
     mediaQueries: ev.media.filter((m) => /width/.test(m.q)).sort((a, b) => b.n - a.n).map((m) => ({ query: m.q, blocks: m.n })),
   };
 }
@@ -789,6 +905,22 @@ function formatSummary(ev) {
       <ul class="bars">${k.values.map(([v, n]) => `<li><span class="bar" style="inline-size:${Math.min(v, 600)}px"></span><span>${v}px <span class="muted">×${n}</span></span></li>`).join('')}</ul>`).join('');
   const shapes = [...ev.radius.map((r) => `<li><span class="shape" style="border-radius:${esc(r.key)}"></span><code>${esc(r.src?.value || r.key)}</code><span class="muted">${r.count}× · ${esc(r.example)}</span></li>`),
     ...ev.shadow.map((r) => `<li><span class="shape" style="box-shadow:${esc(r.key)}"></span><code>${esc(r.src?.value || r.key)}</code><span class="muted">${r.count}× · ${esc(r.example)}</span></li>`)].join('');
+  const fileName = (u) => { try { return decodeURIComponent(new URL(u).pathname.split('/').pop()); } catch { return u.startsWith('data:') ? 'embedded in the CSS' : u; } };
+  const cp = contrastPairs(ev);
+  const pairs = cp.pairs.map((p) => `
+      <li>
+        <span class="pair" style="background:${esc(p.background)};color:${esc(p.text.split(' ')[0])}${p.text.includes('@') ? `;opacity:1` : ''}">Aa</span>
+        <span><code>${esc(p.text)}</code> on <code>${esc(p.background)}</code></span>
+        <span class="${p.aa ? '' : 'flag'}">${(Math.floor(p.ratio * 10) / 10).toFixed(1)}:1 · ${p.aa ? 'passes' : 'below'} AA${p.largeTextOnly ? ' for large text' : ''}</span>
+        <span class="muted">${esc(p.share)} of text${p.largeTextOnly ? ', all of it large' : ''} · “${esc(p.sample)}”</span>
+      </li>`).join('');
+  const face = (f) => `${esc(f.weight)}${f.style === 'normal' ? '' : ` ${esc(f.style)}`}`;
+  const fonts = fontFamilies(ev).map(({ family, faces }) => `
+      <li>
+        <h3>${esc(family)}</h3>
+        ${faces.some((f) => f.downloaded) ? `<ul class="faces">${faces.filter((f) => f.downloaded).map((f) => `<li><span>${face(f)}</span><span>${f.file ? esc(fileName(f.file)) : 'no file named in the CSS'}</span></li>`).join('')}</ul>` : ''}
+        ${faces.some((f) => !f.downloaded) ? `<p class="muted">${faces.some((f) => f.downloaded) ? 'Also declared, not used on this page' : 'Declared, not used on this page'}: ${faces.filter((f) => !f.downloaded).map(face).join(', ')}</p>` : ''}
+      </li>`).join('');
   const toPx = (q) => q.replace(/([\d.]+)em/g, (m, n) => `${Math.round(n * 16)}px`);
   const media = ev.media.filter((m) => /width/.test(m.q)).sort((a, b) => b.n - a.n).slice(0, 15).map((m) => `<li><code>${esc(toPx(m.q))}</code> <span class="muted">${m.n} blocks</span></li>`).join('');
   return `<!doctype html>
@@ -845,6 +977,14 @@ function formatSummary(ev) {
   .shapes li { display: grid; gap: 0.25rem; align-content: start; }
   .shape { display: block; inline-size: 6rem; block-size: 4rem; margin: 0.75rem; background: var(--surface); border: var(--line); }
   .media { display: grid; gap: 0.25rem; }
+  .pairs { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: var(--gap); }
+  .pairs li { display: grid; gap: 0.25rem; align-content: start; }
+  .pair { display: grid; place-items: center; block-size: 4.5rem; border: var(--line); font-size: 1.5rem; }
+  section > h3 { margin-block-start: 1rem; }
+  .font-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 1.5rem var(--gap); }
+  .font-list > li { display: grid; gap: 0.5rem; align-content: start; }
+  .faces { display: grid; gap: 0.25rem; }
+  .faces li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 0.75rem; overflow-wrap: anywhere; }
   @media (max-width: 48em) {
     .type-list li { grid-template-columns: minmax(0, 1fr); }
     .states { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -867,12 +1007,21 @@ function formatSummary(ev) {
       <ul class="swatches">${rare.map(swatch).join('')}
       </ul>
     </details>` : ''}
+    <h3>Text on its background</h3>
+    <p class="muted">Each text colour on the colour behind it at ${W[0]} px, with its contrast ratio. The WCAG AA minimum is 4.5:1 for text and 3:1 for large text (24 px, or 18.66 px bold). ${esc(cp.onPicture)} of the text is over a picture, a gradient or a see-through fixed bar, and is not measured${cp.left ? `; ${cp.left === 1 ? '1 more pair, under 0.5% of text and passing, is' : `${cp.left} more pairs, each under 0.5% of text and passing, are`} in evidence.json` : ''}.</p>
+    <ul class="pairs">${pairs || '<li class="muted">no text measured</li>'}
+    </ul>
   </section>
   <section>
     <h2>Type</h2>
     <p class="muted">Each style as it appears on the page at ${W[0]} px, largest first.</p>
     <ol class="type-list">${type}
     </ol>
+  </section>
+  <section>
+    <h2>Font files</h2>
+    <p class="muted">The font files the page downloaded at ${W[0]} px, by weight and style, then the faces its CSS declares but this page does not use. A font's licence decides whether its files may be reused elsewhere.</p>
+    <ul class="font-list">${fonts || '<li class="muted">none: the page uses fonts installed on the computer</li>'}</ul>
   </section>
   <section>
     <h2>Components</h2>

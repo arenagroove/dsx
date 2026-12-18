@@ -2,7 +2,7 @@
 
 Give dsx the address of a website. It tells you the site's design system: its colours, text styles, spacing, corners, shadows and breakpoints, and how its links and buttons change on hover, keyboard focus and click. For colours, text styles, corners, shadows and component states it also names the CSS rule that sets each value, so you can check it rather than trust it.
 
-dsx reads the page's own CSS through Chrome; it does not guess from pixels. It is an early version, tested on five sites in December 2026.
+dsx reads the page's own CSS through Chrome; it does not guess from pixels. It is an early version, tested on eleven sites in December 2026.
 
 ![The top of summary.html for arenagroove.github.io/awesome-creative-dev-tools: three colour swatches named by the site's variables, then each text style with its values and a crop of the page](docs/example.png)
 
@@ -81,23 +81,25 @@ What happens next:
    - the main colours, with their variable names and what they are used for;
    - the type scale: each text style's size and weight;
    - which links and buttons show nothing when reached with the keyboard;
+   - which text colours fall below the WCAG contrast minimum on their background;
+   - the font files the page downloads;
    - what dsx could not show for that site.
 4. Open `dsx-out/example.com/summary.html` in your browser to see everything on one page.
 5. Ask follow-up questions, such as "Which CSS rule sets --color-accent?". Claude then searches `tokens.css` or `components.css` for that one value.
 
 ### What it costs in tokens
 
-These are estimates, worked out from the file sizes on the five tested sites at about 4 characters per token. They have not been measured in a Claude Code session.
+These are estimates, worked out from the file sizes on the eleven tested sites at about 4 characters per token. They have not been measured in a Claude Code session.
 
 | What Claude reads | When | Estimated tokens |
 |---|---|---|
 | The skill's one-line description | In every session, once the skill is installed | about 110 |
 | The whole skill file | When you ask for a design system | about 850 |
 | The command and dsx's one-line result | Each run | about 100 |
-| `summary.json` | Each run | about 2,300 to 11,700 (9 to 47 KB) |
+| `summary.json` | Each run | about 3,000 to 13,000 (12 to 52 KB) |
 | Claude's report to you | Each run | about 500 to 1,000 |
 
-That is about 4,000 to 14,000 tokens for each site, plus whatever your session already holds. The skill tells Claude not to open `summary.html` or `evidence.json`. Each of those is 0.2 to 1.2 MB, which would be hundreds of thousands of tokens.
+That is about 4,500 to 15,000 tokens for each site, plus whatever your session already holds. The skill tells Claude not to open `summary.html` or `evidence.json`. Each of those is 0.2 to 1.2 MB, which would be hundreds of thousands of tokens.
 
 ### What it does on your computer
 
@@ -108,9 +110,10 @@ That is about 4,000 to 14,000 tokens for each site, plus whatever your session a
 ## What it writes
 
 - `summary.html`: the design system on one page, to open in a browser.
-  - Colour swatches.
+  - Colour swatches, then each text colour on the colour behind it, with its contrast ratio and whether it meets the WCAG AA minimum (4.5:1, or 3:1 for large text).
   - Each text style as a crop of the page itself, for the 60 most used.
   - Each component in its default, hover, focus-visible and active states, as crops, with the declarations that change.
+  - The font files the page downloaded, by weight and style, and the faces its CSS declares but the page does not use.
   - Spacing, corners and shadows, and breakpoints.
   - Crops are taken with transitions switched off, after entrance animations have had time to finish. Where the element, anything inside it or a parent is still drawn below full opacity, it is shown at opacity 1 for the crop.
   - Before each crop, dsx checks that the element is not mostly cut away by a parent that hides overflow, and not covered by something else drawn on top of it, such as a header, a cookie banner or another slide. If it is, dsx pictures up to four other elements with the same text style or look instead, and says so under the picture. If none of them can be shown either, there is no picture.
@@ -154,6 +157,8 @@ Eleven sites, December 2026, on Windows: igmfassaden.de, apple.com, tailwindcss.
 - Crops show faded elements at full opacity, including ones the design makes semi-transparent on purpose.
 - The picture check finds elements cut off by a parent or covered by another element. It cannot tell when text is drawn in the same colour as what is behind it, or hidden by a mask or `clip-path`.
 - Text sizes are compared at three widths only, so a rule that applies only between them (for example from 800 to 1000 px) is missed.
+- Contrast is measured against the colour behind the text: its parents' backgrounds, or a coloured box laid under it. Text over a picture or gradient, or on a see-through fixed bar (what shows through depends on the scroll), is counted apart, not measured. Which box is drawn on top is decided by document order, which `z-index` can overturn, and borders, shadows and outlines around text are not counted.
+- Font files are listed as the page's CSS names them; whether a font may be reused elsewhere depends on its licence, which dsx does not read.
 - Text-style names come from CSS selectors and still need a person to say which is "body" or "primary".
 - Colour names are the site's variables for that value; where a site gives one colour several names, the one dsx picks may not be the most meaningful.
 - Selectors in `components.css` are the example element's tag and classes, not the site's rule.

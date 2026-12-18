@@ -29,7 +29,7 @@ npx --yes github:arenagroove/dsx <url> dsx-out/<host>
 
 ## Read the result
 
-Read `summary.json` in the output folder, and only that file, to write the report. It is 9 to 47 KB.
+Read `summary.json` in the output folder, and only that file, to write the report. It is 12 to 52 KB.
 
 Do not open `summary.html` or `evidence.json`. They are 0.2 to 1.2 MB each, made of images and raw measurements, and would use hundreds of thousands of tokens. `summary.html` is for the user to open in a browser.
 
@@ -42,6 +42,8 @@ For a specific question that `summary.json` does not answer, such as which CSS r
    - the main colours: variable name, hex value and what they are used for;
    - the type scale: each style's name, size and weight;
    - keyboard focus: name the components whose `keyboardFocus` is `none`.
+   - contrast: the pairs in `contrast.pairs` with `aa: false`, with their ratio and an example of the text, and the share of text that was not measured (`contrast.notMeasured`: text over pictures, gradients or see-through fixed bars);
+   - fonts: each family in `fonts` and the weights it downloaded (`downloaded: true`). Do not say whether a font may be reused: that depends on its licence.
 3. Say what dsx could not show for this site: the text styles and components with `picture: false` (no picture of them in `summary.html`), menus or overlays opened by a click, and anything that looks wrong. Where `pictureShows` is set, the picture is of another element with the same style, because the example was covered or cut off; that is expected, not an error.
 
 ## Keep claims true

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 (2026-12-18)
+
+- Contrast: each text colour on the colour behind it, with its ratio and whether it meets WCAG AA (4.5:1, or 3:1 for large text), in `summary.html` and in `summary.json` (`contrast`). The colour behind text is taken from its parents' backgrounds or from a coloured box laid under it, such as a header's background layer, or a parent's `::before` or `::after` overlay. Text over a picture or gradient, or on a see-through fixed bar, is counted apart, and text a visitor cannot see (inside a parent at opacity 0, cut away by its own or a parent's hidden overflow, such as 1 px screen-reader text, or above the top of the page) is left out. Ratios are compared unrounded, as WCAG requires.
+- Font files: every face the page declares, by weight and style, with its file and whether the page downloaded it, in `summary.html` and in `summary.json` (`fonts`).
+- The temporary Chrome profile is deleted only after Chrome has exited, with retries for up to 10 seconds. The 0.1.3 retries were not enough: in a series of about twenty runs on Windows, two profiles of about 3,500 files each were left half-deleted. A run now takes about 4 seconds longer.
+
 ## 0.1.3 (2026-12-18)
 
 - Pictures are checked: a crop is left out when its element is mostly cut away by a parent that hides overflow, or covered by something drawn on top of it (a cookie banner, a header, another slide). Wrong pictures found this way: the GitHub button on mui.com showed the cookie banner; a text style on gamomat.berlin showed the line above it.
