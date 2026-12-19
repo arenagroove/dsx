@@ -50,7 +50,13 @@ ws.onmessage = (e) => {
   if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
   if (m.method === 'CSS.styleSheetAdded') { const h = m.params.header; sheets.set(h.styleSheetId, h.isConstructed ? '(constructed stylesheet)' : h.isInline || !h.sourceURL ? '(inline <style>)' : h.sourceURL); }
 };
-const send = (method, params = {}) => new Promise((r) => { const i = ++seq; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+// every command gets an answer within 3 minutes, or the run stops with a message instead of waiting forever
+const TIMEOUT = 180000;
+class Stop extends Error {}
+const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const i = ++seq, t = setTimeout(() => { pending.delete(i); reject(new Stop(`Chrome did not answer ${method} within ${TIMEOUT / 60000} minutes; the page may be too heavy, or Chrome stopped responding`)); }, TIMEOUT);
+  pending.set(i, (m) => { clearTimeout(t); resolve(m); }); ws.send(JSON.stringify({ id: i, method, params }));
+});
 const evaluate = async (fn, arg) => {
   const r = await send('Runtime.evaluate', { expression: `(${fn})(${JSON.stringify(arg ?? null)})`, returnByValue: true, awaitPromise: true });
   if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 500));
@@ -70,8 +76,13 @@ const T0 = Date.now(); const lap = (l) => process.env.DSX_DEBUG && console.error
 try {
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: WIDTHS[0], height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url });
+  // a page that did not load is not read: Chrome's own error page, or the server's answer to a missing or refused page
+  const nav = await send('Page.navigate', { url });
+  if (nav.error || nav.result?.errorText) throw new Stop(`could not load ${url}: ${nav.result?.errorText || nav.error.message}`);
   await sleep(6000);
+  const loaded = await evaluate(() => ({ href: location.href, status: performance.getEntriesByType('navigation')[0]?.responseStatus || 0 }));
+  if (loaded.href.startsWith('chrome-error:')) throw new Stop(`could not load ${url}: Chrome shows an error page instead`);
+  if (loaded.status >= 400) throw new Stop(`could not read ${url}: the server answered HTTP ${loaded.status}${loaded.href !== url ? ` at ${loaded.href}` : ''}, so the page is an error page`);
 
   // Scroll every scroller once so lazy content and reveal animations settle.
   await evaluate(async () => {
@@ -225,15 +236,16 @@ try {
     for (const s of document.adoptedStyleSheets || []) { try { walk(s.cssRules, '(constructed stylesheet)', null); } catch {} }
     for (const s of document.styleSheets) { try { walk(s.cssRules, s.href || '(inline <style>)', null); } catch { if (sheetText[s.href]) { try { const c = new CSSStyleSheet(); c.replaceSync(sheetText[s.href].replace(/@import[^;]+;/g, '')); walk(c.cssRules, s.href, null); continue; } catch {} } blocked.push(s.href); } }
     // Font faces: every face the page knows (document.fonts, also those added by script or @import), with its
-    // file from the @font-face rule; "downloaded" is the browser's own status, after the fonts in use have loaded.
+    // file from the @font-face rule; "loaded" is the browser's own status, after the fonts in use have loaded. A loaded face
+    // can also come from a local() source on the visitor's computer, so it is not proof that its file was loaded.
     await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]);
     const fetched = new Set(performance.getEntriesByType('resource').map((e) => e.name));
     const faces = new Map();
     for (const f of document.fonts) {
       const family = f.family.replace(/["']/g, ''), weight = fontWeight(f.weight), style = f.style, key = `${family}|${weight}|${style}`;
       const files = declaredFaces.filter((d) => d.family === family && d.weight === weight && d.style === style && d.file).map((d) => d.file);
-      const v = faces.get(key) || { family, weight, style, downloaded: false, file: null };
-      v.downloaded ||= f.status === 'loaded';
+      const v = faces.get(key) || { family, weight, style, loaded: false, file: null };
+      v.loaded ||= f.status === 'loaded';
       v.file = files.find((u) => fetched.has(u)) || v.file || files[0] || null;
       faces.set(key, v);
     }
@@ -550,6 +562,9 @@ try {
   writeFileSync(join(outDir, 'summary.html'), formatSummary(evidence));
   writeFileSync(join(outDir, 'summary.json'), JSON.stringify(digest(evidence), null, 1));
   console.log(`read through DevTools ${inv.readViaDevTools}, text styles ${inv.text.length}, text colours ${inv.color.length}, backgrounds ${inv.bg.length}, custom properties ${inv.vars.length}, blocked sheets ${inv.blocked.length}`);
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+  console.error(e.message); process.exitCode = 1;
 } finally { await cleanup(); }
 
 
@@ -817,7 +832,7 @@ function formatComponents(ev) {
   return L.join('\n') + '\n';
 }
 
-// font faces grouped by family: families the page downloaded first, faces by weight
+// font faces grouped by family: families the page loaded first, faces by weight
 // contrast pairs worth showing: those above half a percent of text, and every one below the WCAG AA minimum
 // (WCAG compares the ratio unrounded, 4.499:1 fails 4.5:1; it is shown rounded down to one decimal)
 function contrastPairs(ev) {
@@ -832,7 +847,7 @@ function fontFamilies(ev) {
   const fam = new Map();
   for (const f of ev.fonts || []) { if (!fam.has(f.family)) fam.set(f.family, []); fam.get(f.family).push(f); }
   return [...fam].map(([family, faces]) => ({ family, faces: faces.sort((a, b) => parseFloat(a.weight) - parseFloat(b.weight) || (a.style !== 'normal') - (b.style !== 'normal') || a.style.localeCompare(b.style)) }))
-    .sort((a, b) => b.faces.some((f) => f.downloaded) - a.faces.some((f) => f.downloaded) || a.family.localeCompare(b.family));
+    .sort((a, b) => b.faces.some((f) => f.loaded) - a.faces.some((f) => f.loaded) || a.family.localeCompare(b.family));
 }
 
 // ---------- summary.json: summary.html as data, small enough for an AI agent to read whole ----------
@@ -847,7 +862,7 @@ function digest(ev) {
     radius: ev.radius.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
     shadows: ev.shadow.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
     contrast: (({ pairs, onPicture }) => ({ pairs: pairs.map(({ text, background, ratio, aa, largeTextOnly, share, sample }) => ({ text, background, ratio: Math.floor(ratio * 10) / 10, aa, ...(largeTextOnly ? { largeTextOnly } : {}), share, sample })), notMeasured: onPicture }))(contrastPairs(ev)),
-    fonts: fontFamilies(ev).map(({ family, faces }) => ({ family, faces: faces.map(({ weight, style, downloaded, file }) => ({ weight, style, downloaded, file })) })),
+    fonts: fontFamilies(ev).map(({ family, faces }) => ({ family, faces: faces.map(({ weight, style, loaded, file }) => ({ weight, style, loaded, file })) })),
     mediaQueries: ev.media.filter((m) => /width/.test(m.q)).sort((a, b) => b.n - a.n).map((m) => ({ query: m.q, blocks: m.n })),
   };
 }
@@ -918,8 +933,8 @@ function formatSummary(ev) {
   const fonts = fontFamilies(ev).map(({ family, faces }) => `
       <li>
         <h3>${esc(family)}</h3>
-        ${faces.some((f) => f.downloaded) ? `<ul class="faces">${faces.filter((f) => f.downloaded).map((f) => `<li><span>${face(f)}</span><span>${f.file ? esc(fileName(f.file)) : 'no file named in the CSS'}</span></li>`).join('')}</ul>` : ''}
-        ${faces.some((f) => !f.downloaded) ? `<p class="muted">${faces.some((f) => f.downloaded) ? 'Also declared, not used on this page' : 'Declared, not used on this page'}: ${faces.filter((f) => !f.downloaded).map(face).join(', ')}</p>` : ''}
+        ${faces.some((f) => f.loaded) ? `<ul class="faces">${faces.filter((f) => f.loaded).map((f) => `<li><span>${face(f)}</span><span>${f.file ? esc(fileName(f.file)) : 'no file named in the CSS'}</span></li>`).join('')}</ul>` : ''}
+        ${faces.some((f) => !f.loaded) ? `<p class="muted">${faces.some((f) => f.loaded) ? 'Also declared, not used on this page' : 'Declared, not used on this page'}: ${faces.filter((f) => !f.loaded).map(face).join(', ')}</p>` : ''}
       </li>`).join('');
   const toPx = (q) => q.replace(/([\d.]+)em/g, (m, n) => `${Math.round(n * 16)}px`);
   const media = ev.media.filter((m) => /width/.test(m.q)).sort((a, b) => b.n - a.n).slice(0, 15).map((m) => `<li><code>${esc(toPx(m.q))}</code> <span class="muted">${m.n} blocks</span></li>`).join('');
@@ -1020,7 +1035,7 @@ function formatSummary(ev) {
   </section>
   <section>
     <h2>Font files</h2>
-    <p class="muted">The font files the page downloaded at ${W[0]} px, by weight and style, then the faces its CSS declares but this page does not use. A font's licence decides whether its files may be reused elsewhere.</p>
+    <p class="muted">The font faces the page loaded at ${W[0]} px, by weight and style, with the file its CSS names, then the faces its CSS declares but this page does not use. A font's licence decides whether its files may be reused elsewhere.</p>
     <ul class="font-list">${fonts || '<li class="muted">none: the page uses fonts installed on the computer</li>'}</ul>
   </section>
   <section>

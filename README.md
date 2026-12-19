@@ -26,6 +26,7 @@ npx github:arenagroove/dsx https://example.com
 ```
 
 - npx downloads dsx from GitHub the first time, asks you to confirm, and keeps it in its cache for later runs. There is nothing else to install.
+- This runs the latest version on GitHub. To run a fixed version, add its tag: `npx github:arenagroove/dsx#v0.1.5 https://example.com`. The tags are listed under [Releases](https://github.com/arenagroove/dsx/releases).
 - Results go to a folder named `dsx-out` in the current folder. To choose the folder, add it after the address: `npx github:arenagroove/dsx https://example.com my-folder`.
 - dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 seconds to 2½ minutes, and 3 to 5 minutes on tailwindcss.com, whose stylesheets are very large.
 - Then open `summary.html` from the results folder in your browser.
@@ -82,7 +83,7 @@ What happens next:
    - the type scale: each text style's size and weight;
    - which links and buttons show nothing when reached with the keyboard;
    - which text colours fall below the WCAG contrast minimum on their background;
-   - the font files the page downloads;
+   - the font faces the page loads, and their files;
    - what dsx could not show for that site.
 4. Open `dsx-out/example.com/summary.html` in your browser to see everything on one page.
 5. Ask follow-up questions, such as "Which CSS rule sets --color-accent?". Claude then searches `tokens.css` or `components.css` for that one value.
@@ -113,7 +114,7 @@ That is about 4,500 to 15,000 tokens for each site, plus whatever your session a
   - Colour swatches, then each text colour on the colour behind it, with its contrast ratio and whether it meets the WCAG AA minimum (4.5:1, or 3:1 for large text).
   - Each text style as a crop of the page itself, for the 60 most used.
   - Each component in its default, hover, focus-visible and active states, as crops, with the declarations that change.
-  - The font files the page downloaded, by weight and style, and the faces its CSS declares but the page does not use.
+  - The font faces the page loaded, by weight and style, with their files, and the faces its CSS declares but the page does not use.
   - Spacing, corners and shadows, and breakpoints.
   - Crops are taken with transitions switched off, after entrance animations have had time to finish. Where the element, anything inside it or a parent is still drawn below full opacity, it is shown at opacity 1 for the crop.
   - Before each crop, dsx checks that the element is not mostly cut away by a parent that hides overflow, and not covered by something else drawn on top of it, such as a header, a cookie banner or another slide. If it is, dsx pictures up to four other elements with the same text style or look instead, and says so under the picture. If none of them can be shown either, there is no picture.

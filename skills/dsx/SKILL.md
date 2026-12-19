@@ -19,7 +19,7 @@ npx --yes github:arenagroove/dsx <url> dsx-out/<host>
 ```
 
 - `<host>` is the site's host name, for example `dsx-out/example.com`.
-- `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache.
+- `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache. If the user wants a fixed version, add its tag: `github:arenagroove/dsx#v0.1.5`.
 - A run takes 40 seconds to 2½ minutes, and 3 to 5 minutes on pages with very large stylesheets. Run it in the background where you can.
 - When it finishes, it prints one line with counts, such as `text styles 15, text colours 4`.
 - If it fails, tell the user what the message says:
@@ -43,12 +43,12 @@ For a specific question that `summary.json` does not answer, such as which CSS r
    - the type scale: each style's name, size and weight;
    - keyboard focus: name the components whose `keyboardFocus` is `none`.
    - contrast: the pairs in `contrast.pairs` with `aa: false`, with their ratio and an example of the text, and the share of text that was not measured (`contrast.notMeasured`: text over pictures, gradients or see-through fixed bars);
-   - fonts: each family in `fonts` and the weights it downloaded (`downloaded: true`). Do not say whether a font may be reused: that depends on its licence.
+   - fonts: each family in `fonts` and the weights it loaded (`loaded: true`). Do not say whether a font may be reused: that depends on its licence.
 3. Say what dsx could not show for this site: the text styles and components with `picture: false` (no picture of them in `summary.html`), menus or overlays opened by a click, and anything that looks wrong. Where `pictureShows` is set, the picture is of another element with the same style, because the example was covered or cut off; that is expected, not an error.
 
 ## Keep claims true
 
 - Colours, text styles, corners, shadows and component states name the CSS rule that sets them, in `tokens.css` and `components.css`.
 - Spacing is measured on the page, not traced to a rule.
-- Names starting `--text-`, and `--color-` followed by a hex value, are given by dsx. Other names are the site's own.
+- Names starting `--text-`, `--font-family`, `--radius` and `--shadow`, and `--color-` followed by a hex value, are given by dsx. Other names are the site's own.
 - Anything you add yourself, such as which style is "primary", is your own reading: say so.

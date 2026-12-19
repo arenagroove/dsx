@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 (2026-12-19)
+
+- A page that did not load is no longer read. Before, dsx read Chrome's own error page, or a server's 404 page, as if it were the site, and finished as a success. Now it stops with the reason (for example `net::ERR_NAME_NOT_RESOLVED`, or `HTTP 404`), writes nothing and exits with code 1.
+- Every command sent to Chrome must be answered within 3 minutes. Before, a Chrome that stopped answering without closing left dsx waiting forever.
+- Font faces are reported as `loaded` instead of `downloaded`, in `summary.json` and `summary.html`. "Loaded" is the browser's own status, and a face can load from a font installed on the visitor's computer without any download.
+- The skill lists every token name dsx gives (`--font-family`, `--radius` and `--shadow` were missing), as the README already did.
+- The README shows how to run a fixed version: `npx github:arenagroove/dsx#v0.1.5`.
+
 ## 0.1.4 (2026-12-18)
 
 - Contrast: each text colour on the colour behind it, with its ratio and whether it meets WCAG AA (4.5:1, or 3:1 for large text), in `summary.html` and in `summary.json` (`contrast`). The colour behind text is taken from its parents' backgrounds or from a coloured box laid under it, such as a header's background layer, or a parent's `::before` or `::after` overlay. Text over a picture or gradient, or on a see-through fixed bar, is counted apart, and text a visitor cannot see (inside a parent at opacity 0, cut away by its own or a parent's hidden overflow, such as 1 px screen-reader text, or above the top of the page) is left out. Ratios are compared unrounded, as WCAG requires.
