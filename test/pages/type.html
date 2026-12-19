@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsx test: type at three widths</title>
+<style>
+  :root { --step-1: 1.25rem; }
+  body { margin: 0; padding: 24px; font-family: Arial, sans-serif; font-size: 16px; } /* no line-height: it stays "normal" */
+  h1 { font-size: clamp(2rem, 1rem + 4vw, 4rem); line-height: 1.1; } /* 64 px at 1280, 46.72 at 768, 32 at 390 */
+  .lead { font-size: 18px; line-height: 1.5; }
+  @media (min-width: 48em) { .lead { font-size: 22px; } }             /* 768 px and wider */
+  .step { font-size: var(--step-1); line-height: 1.4; }                /* 20 px everywhere */
+  .caps { font-size: 14px; line-height: 1.5; letter-spacing: 0.1em; text-transform: uppercase; font-weight: 700; }
+</style>
+</head>
+<body>
+  <h1>A heading sized with clamp</h1>
+  <p class="lead">A lead paragraph that is larger from the medium breakpoint up, set by a media query at 48em.</p>
+  <p class="step">A paragraph sized with a custom property from the root, the same at every width.</p>
+  <p class="caps">Small capitals with letter spacing</p>
+  <h2>A heading whose line height no rule sets</h2>
+  <p><button>A button left at the browser's own size</button> <button>and another</button> <button>and a third</button></p>
+  <p>Body text in the size set on the body, with the line height left at its normal value by every rule on the page.</p>
+</body>
+</html>

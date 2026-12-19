@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsx test: which rule sets the value</title>
+<style>
+  /* Each case gives its paragraph a colour of its own, so the case can be found by its colour in dsx's output.
+     The comment says which rule the browser applies, which is the rule dsx must cite. */
+  @layer base, theme;
+  body { margin: 0; padding: 24px; font: 16px/1.5 Arial, sans-serif; color: #000000; }
+
+  .order { color: #110000; }
+  .order { color: #120000; }                      /* wins: the later of two equal rules */
+
+  #spec .spec { color: #210000; }                 /* wins: more specific, though earlier */
+  .spec { color: #220000; }
+
+  .imp { color: #310000 !important; }             /* wins: !important */
+  .imp { color: #320000; }
+
+  .inline-beaten { color: #410000 !important; }   /* wins over the style attribute, which is not !important */
+
+  .inline-wins { color: #520000 !important; }     /* loses to the style attribute's !important */
+
+  @layer theme { .layers { color: #610000; } }    /* wins: theme is the later layer */
+  @layer base { .layers { color: #620000; } }
+
+  .unlayered { color: #720000; }                  /* wins: rules outside any layer beat layered ones */
+  @layer theme { p.unlayered.unlayered { color: #710000; } }
+
+  @layer base { .reversed { color: #810000 !important; } }   /* wins: for !important, the earlier layer wins */
+  @layer theme { .reversed { color: #820000 !important; } }
+
+  @layer base { .revert { color: #910000; } }     /* wins: the theme rule hands the value back to this layer */
+  @layer theme { .revert { color: revert-layer; } }
+
+  @scope (.inner) { p { color: #a10000; } }       /* wins: the nearer scope root, though earlier */
+  @scope (.outer) { p { color: #a20000; } }
+
+  .nest { & .child { color: #b10000; } }          /* nested rule: dsx should name the full selector, .nest .child */
+
+  :root { --c: #c10000; }
+  .scoped { --c: #c20000; }                       /* the variable's value inside .scoped */
+  .uses-var { color: var(--c); }                  /* the rule that sets colour: var(--c) */
+
+  .inherit-from { color: #d10000; }               /* the colour reaches the paragraph through `inherit` */
+  .inherit-from p { color: inherit; }
+
+  .shorthand { font: 700 20px/1.2 Georgia, serif; color: #e10000; } /* font-size is set by the `font` shorthand */
+</style>
+</head>
+<body>
+  <h1>Which rule sets the value</h1>
+  <p class="order">Two equal rules: the later one wins, and dsx must cite it.</p>
+  <div id="spec"><p class="spec">The more specific rule wins, though it comes first in the stylesheet.</p></div>
+  <p class="imp">An important declaration wins over a later declaration that is not important.</p>
+  <p class="inline-beaten" style="color: #420000">The stylesheet's important rule wins over a plain style attribute.</p>
+  <p class="inline-wins" style="color: #510000 !important">An important style attribute wins over the stylesheet's important rule.</p>
+  <p class="layers">The rule in the later cascade layer wins, though it comes first in the stylesheet.</p>
+  <p class="unlayered">A rule outside any layer wins over a more specific rule inside a layer.</p>
+  <p class="reversed">For important declarations the earlier layer wins, the reverse of the usual layer order.</p>
+  <p class="revert">The later layer's revert-layer hands the colour back to the earlier layer's rule.</p>
+  <div class="outer"><div class="inner"><p>The nearer scope root wins, though its rule comes first in the stylesheet.</p></div></div>
+  <div class="nest"><p class="child">A nested rule, written inside the rule for its parent.</p></div>
+  <div class="scoped"><p class="uses-var">The colour comes from a variable whose value is set again inside this section.</p></div>
+  <div class="inherit-from"><p>A reset rule passes the colour down from the parent with the inherit keyword.</p></div>
+  <p class="shorthand">The font shorthand sets this paragraph's size.</p>
+  <h2>A heading with the browser's own size</h2>
+</body>
+</html>

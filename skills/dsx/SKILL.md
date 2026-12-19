@@ -19,7 +19,7 @@ npx --yes github:arenagroove/dsx <url> dsx-out/<host>
 ```
 
 - `<host>` is the site's host name, for example `dsx-out/example.com`.
-- `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache. If the user wants a fixed version, add its tag: `github:arenagroove/dsx#v0.1.5`.
+- `--yes` lets npx fetch dsx from GitHub without stopping to ask. The first run downloads it; later runs use npx's cache. If the user wants a fixed version, add its tag: `github:arenagroove/dsx#v0.1.6`.
 - A run takes 40 seconds to 2½ minutes, and 3 to 5 minutes on pages with very large stylesheets. Run it in the background where you can.
 - When it finishes, it prints one line with counts, such as `text styles 15, text colours 4`.
 - If it fails, tell the user what the message says:

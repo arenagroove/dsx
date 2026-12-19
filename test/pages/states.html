@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsx test: hover, focus and active</title>
+<style>
+  body { margin: 0; padding: 24px; font: 16px/1.5 Arial, sans-serif; color: #222222; }
+  .btn { display: inline-block; border: 0; padding: 10px 20px; background: #0055aa; color: #ffffff; font: inherit; }
+  .btn:hover { background: #003377; }
+  .btn:focus-visible { outline: 3px solid #ffbf47; outline-offset: 2px; }
+  .btn:active { background: #002255; }
+  .quiet { color: #0055aa; }
+  .quiet:hover { color: #003377; }
+  .quiet:focus { outline: none; }              /* focus removed and nothing put in its place */
+</style>
+</head>
+<body>
+  <p><button class="btn">A button with three states</button> <button class="btn">Another button</button></p>
+  <p>Text with <a class="quiet" href="#">a link that hides its focus</a> and <a class="quiet" href="#">another such link</a> in it.</p>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsx test: colour and contrast</title>
+<style>
+  :root { --ink: #333333; --paper: #ffffff; --brand: #0055aa; }
+  body { margin: 0; font: 16px/1.5 Arial, sans-serif; color: var(--ink); background: var(--paper); }
+  main { padding: 24px; max-width: 720px; }
+  .below { color: #777777; }               /* 4.48:1 on white: below AA, though it rounds to 4.5 */
+  .just { color: #767676; }                /* 4.54:1: passes */
+  .large { font-size: 24px; color: #949494; } /* 3.03:1: passes only as large text */
+  .see-through { color: rgba(0, 0, 0, 0.5); } /* grey #808080 once laid over white */
+  .loose { color: #123456; }               /* no variable holds this colour */
+  .dark { background: #1a1a1a; color: #ffffff; padding: 16px; }
+  .button { display: inline-block; background: var(--brand); color: #ffffff; padding: 8px 16px; }
+  .gradient { background: linear-gradient(#000000, #444444); color: #ffffff; padding: 16px; }
+  /* text a visitor cannot see: dsx must leave it out of the contrast pairs */
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; color: #ff0000; }
+  .ghost { opacity: 0; color: #00ff00; }
+  /* a hover layer, drawn only on hover: it must not count as the background now */
+  .hover-layer { position: relative; display: block; color: var(--ink); text-decoration: none; }
+  .hover-layer::before { content: ''; position: absolute; inset: 0; background: #cc0000; opacity: 0; z-index: -1; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Colour and contrast</h1>
+  <p>Body text in the ink colour on the white paper. This paragraph is long enough to be the main pair on the page, as body text is on most sites.</p>
+  <p>A second paragraph in the same ink colour, so the ink on paper pair clearly carries the largest share of the text on this test page.</p>
+  <p class="below">Grey text at 4.48 to 1, which is below AA even though a careless rounding would show 4.5 and let it pass.</p>
+  <p class="just">Grey text at 4.54 to 1, the lightest plain grey on white that still meets AA for text of normal size.</p>
+  <p class="large">Large grey text at about 3 to 1, passing for large text only</p>
+  <p class="see-through">Black text at half opacity, which shows as a middle grey once it is laid over the white paper behind it.</p>
+  <p class="loose">Dark blue text in a colour that no custom property holds, so dsx must give it a name of its own.</p>
+  <div class="dark"><p>White text on a near-black panel, a pair with a very high contrast that clearly meets AA.</p></div>
+  <p><a class="button" href="#">Brand button with white text</a></p>
+  <div class="gradient"><p>White text on a gradient, which dsx cannot measure as one colour and must count apart from the rest.</p></div>
+  <a class="hover-layer" href="#">A link whose red hover layer is not drawn until the pointer is over it</a>
+  <span class="visually-hidden">Hidden text for screen readers only, in red</span>
+  <div class="ghost"><p>Invisible text in a panel at opacity zero, in green</p></div>
+</main>
+</body>
+</html>

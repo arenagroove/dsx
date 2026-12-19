@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.6 (2026-12-19)
+
+- Tests: `npm test` runs dsx on seven small pages with known values and checks about 85 results: contrast, the rule cited for a value, sizes at three widths, states, font faces and pages that fail to load. See Tests in the README.
+- Found by those tests, and fixed:
+  - With cascade layers, an `!important` declaration in an earlier layer wins over one in a later layer, the reverse of the usual order. dsx cited the later one.
+  - A `revert-layer` value was cited as if it were the value, instead of the rule in the earlier layer it hands back to. `revert` now hands back to the browser's own stylesheet.
+  - A nested rule was cited as written inside its parent (`& .child`); it is now named in full (`.nest .child`).
+  - A colour that a variable takes only inside part of the page (`.dark { --text: #fff }`) was listed as held by no variable, as `--color-ffffff`. It now keeps the variable's name, with the selector of the part, in `summary.json` (`scope`), `summary.html` and `tokens.css`.
+  - A line height that no rule sets was written as `undefined` in `tokens.css`, and as NaN in the sizes. It is now written as `normal`.
+- A text size or line height whose rule dsx cannot find was written as `undefined` in `tokens.css` (on gov.uk, Stripe and Tailwind). It is now the value measured on the page, with a comment saying no rule was found.
+- At 390 px, a page without a `<meta name="viewport">` tag is laid out 980 px wide, as a phone does; the README now says so.
+
 ## 0.1.5 (2026-12-19)
 
 - A page that did not load is no longer read. Before, dsx read Chrome's own error page, or a server's 404 page, as if it were the site, and finished as a success. Now it stops with the reason (for example `net::ERR_NAME_NOT_RESOLVED`, or `HTTP 404`), writes nothing and exits with code 1.

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsx test: font faces</title>
+<style>
+  /* faces from fonts installed on this computer: they load without any download */
+  @font-face { font-family: "Local Test"; font-weight: 400; src: local("Arial"), local("ArialMT"); }
+  @font-face { font-family: "Local Test"; font-weight: 700; src: local("Arial Bold"), local("Arial-BoldMT"); }
+  /* a face whose file the server does not have (404): it never loads */
+  @font-face { font-family: "Missing Test"; src: url("missing.woff2") format("woff2"); }
+  /* a face no text on the page uses */
+  @font-face { font-family: "Unused Test"; src: url("unused.woff2") format("woff2"); }
+  body { margin: 0; padding: 24px; font: 16px/1.5 "Local Test", sans-serif; }
+  .missing { font-family: "Missing Test", sans-serif; }
+</style>
+</head>
+<body>
+  <p>Body text in a face from a font on this computer, with <strong>bold words in the bold face</strong> of the same family.</p>
+  <p class="missing">Text in a face whose file is missing, shown in the fallback font instead.</p>
+</body>
+</html>

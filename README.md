@@ -26,7 +26,7 @@ npx github:arenagroove/dsx https://example.com
 ```
 
 - npx downloads dsx from GitHub the first time, asks you to confirm, and keeps it in its cache for later runs. There is nothing else to install.
-- This runs the latest version on GitHub. To run a fixed version, add its tag: `npx github:arenagroove/dsx#v0.1.5 https://example.com`. The tags are listed under [Releases](https://github.com/arenagroove/dsx/releases).
+- This runs the latest version on GitHub. To run a fixed version, add its tag: `npx github:arenagroove/dsx#v0.1.6 https://example.com`. The tags are listed under [Releases](https://github.com/arenagroove/dsx/releases).
 - Results go to a folder named `dsx-out` in the current folder. To choose the folder, add it after the address: `npx github:arenagroove/dsx https://example.com my-folder`.
 - dsx prints nothing while it works, then one line with counts, such as `text styles 15, text colours 4`. On the sites tested, a run took 40 seconds to 2½ minutes, and 3 to 5 minutes on tailwindcss.com, whose stylesheets are very large.
 - Then open `summary.html` from the results folder in your browser.
@@ -148,6 +148,21 @@ Eleven sites, December 2026, on Windows: igmfassaden.de, apple.com, tailwindcss.
 - Every crop dsx left out on these sites was checked against its reason (`DSX_DEBUG=1`): text hidden for screen readers, elements cut off in carousels and animations, and elements under a cookie banner or another slide.
 - The skill's instructions were followed by Claude in Claude Code's desktop app on Windows, with dsx run from a local copy of this repository: Claude ran it, read only `summary.json` and wrote the report from it. The `npx` route was checked up to dsx starting, but not through a full run.
 
+## Tests
+
+```
+npm test
+```
+
+This runs dsx on seven small pages in `test/pages`, served from your own computer, and checks its output against values set in those pages: about 85 checks, in about a minute. Each page's `.mjs` file lists what dsx must report for it. To run some pages only, name them: `node test/run.mjs cascade colour`.
+
+- `colour`: contrast pairs and ratios (worked out in `test/wcag.mjs`, apart from dsx's own code), including 4.48:1, which fails AA though it rounds to 4.5; half-transparent text; text a visitor cannot see; text on a gradient; colour names.
+- `cascade`: the rule dsx cites for a value: order, specificity, `!important`, style attributes, cascade layers (with `!important` and `revert-layer`), `@scope`, nested rules, variables set again inside a section, `inherit`, shorthands and the browser's own stylesheet.
+- `type`: sizes at the three widths with `clamp()`, a media query and a variable; letter spacing; a line height no rule sets.
+- `states`: hover, focus and active rules, and focus that cannot be seen.
+- `fonts`: faces from a font installed on the computer, a missing file and an unused face. It needs Arial, which Windows and macOS have.
+- `missing-page` and `unreachable`: a 404 page and an address that does not exist, where dsx must stop and write nothing.
+
 ## Known limits
 
 - It reads one URL; it cannot work from a screenshot or an image.
@@ -158,6 +173,7 @@ Eleven sites, December 2026, on Windows: igmfassaden.de, apple.com, tailwindcss.
 - Crops show faded elements at full opacity, including ones the design makes semi-transparent on purpose.
 - The picture check finds elements cut off by a parent or covered by another element. It cannot tell when text is drawn in the same colour as what is behind it, or hidden by a mask or `clip-path`.
 - Text sizes are compared at three widths only, so a rule that applies only between them (for example from 800 to 1000 px) is missed.
+- A page without a `<meta name="viewport">` tag is laid out 980 px wide at 390 px and scaled down, as a phone does, so its sizes at 390 px are those of the 980 px layout.
 - Contrast is measured against the colour behind the text: its parents' backgrounds, or a coloured box laid under it. Text over a picture or gradient, or on a see-through fixed bar (what shows through depends on the scroll), is counted apart, not measured. Which box is drawn on top is decided by document order, which `z-index` can overturn, and borders, shadows and outlines around text are not counted.
 - Font files are listed as the page's CSS names them; whether a font may be reused elsewhere depends on its licence, which dsx does not read.
 - Text-style names come from CSS selectors and still need a person to say which is "body" or "primary".

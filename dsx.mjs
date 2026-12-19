@@ -266,14 +266,28 @@ try {
   const INHERITED = /^(color|font-|line-height|letter-spacing|text-transform)/;
   const SHORTHAND = { 'font-size': ['font'], 'font-family': ['font'], 'font-weight': ['font'], 'line-height': ['font'], 'background-color': ['background'], 'border-radius': [], 'box-shadow': [] };
   const matched = new Map();
+  // a nested rule's selector is written relative to its parents (`& .child` inside `.nest`): name it in full
+  const fullSelector = (r) => {
+    let sel = r.selectorList.text;
+    for (const parent of r.nestingSelectors || []) {
+      const p = parent.includes(',') ? `:is(${parent})` : parent;
+      sel = sel.split(/,(?![^(]*\))/).map((x) => (x.includes('&') ? x.replace(/&/g, p) : `${p} ${x.trim()}`).trim()).join(', ');
+    }
+    return sel;
+  };
   const origin = async (dsx, prop, noInline = false, pseudo = null) => {
     const nodeId = nodeOf.get(dsx); if (!nodeId) return null;
     if (!matched.has(nodeId)) matched.set(nodeId, (await send('CSS.getMatchedStylesForNode', { nodeId })).result);
     const ms = matched.get(nodeId); if (!ms) return null;
     const pick = (rules, inline, ua = false) => {
       const list = [...(rules || []).map((m) => m.rule).filter((r) => (r.origin === 'user-agent') === ua), ...(inline ? [{ inline: true, style: inline }] : [])];
-      let best = null;
-      for (const r of list) for (const p of r.style.cssProperties || []) {
+      // Chrome lists the rules in cascade order, layer by layer (rules outside any layer after the layers, then the
+      // style attribute): each rule's layer is numbered in the order it first appears
+      const cands = [], groupOf = new Map();
+      for (const r of list) {
+        const layer = r.inline ? '(style attribute)' : (r.layers || []).map((l) => l.text).reverse().join('.');
+        if (!groupOf.has(layer)) groupOf.set(layer, groupOf.size);
+        for (const p of r.style.cssProperties || []) {
         if (p.disabled || p.parsedOk === false || !p.value) continue;
         let hit = p.name === prop || ((SHORTHAND[prop] || []).includes(p.name)), value = p.value, via = p.name === prop ? null : p.name;
         // rules added by script (CSS-in-JS) list only the four corners, not border-radius itself
@@ -282,10 +296,22 @@ try {
           if (c.every(Boolean)) { hit = true; value = new Set(c).size === 1 ? c[0] : c.join(' '); via = 'the four border-*-radius corners'; }
         }
         if (!hit) continue;
-        const cand = { selector: r.inline ? '(style attribute)' : r.selectorList.text, sheet: r.inline ? 'inline' : ua ? 'browser default' : sheets.get(r.styleSheetId) || '?', value: value.replace(/\s*!\s*important\s*$/i, ''), via, media: r.media?.map((m) => m.text).join(' and ') || null, important: !!p.important || /!\s*important\s*$/i.test(p.value) };
-        if (!best || cand.important || !best.important) best = cand;
-      }
-      return best;
+        const cand = { selector: r.inline ? '(style attribute)' : fullSelector(r), sheet: r.inline ? 'inline' : ua ? 'browser default' : sheets.get(r.styleSheetId) || '?', value: value.replace(/\s*!\s*important\s*$/i, ''), via, media: r.media?.map((m) => m.text).join(' and ') || null, important: !!p.important || /!\s*important\s*$/i.test(p.value) };
+        cands.push({ cand, group: groupOf.get(layer), inline: !!r.inline });
+      } }
+      // the last declaration wins, unless one is !important: then a style attribute wins, then the earliest layer
+      // (for !important the layer order is reversed, and rules outside any layer come last)
+      const win = (cs) => {
+        const imp = cs.filter((c) => c.cand.important); if (!imp.length) return cs.at(-1);
+        const inl = imp.filter((c) => c.inline); if (inl.length) return inl.at(-1);
+        const g = Math.min(...imp.map((c) => c.group)); return imp.filter((c) => c.group === g).at(-1);
+      };
+      let rest = cands, best = win(rest);
+      // revert-layer hands the value back to the layers before this one
+      while (best && /^revert-layer$/i.test(best.cand.value.trim())) { const b = best; rest = rest.filter((c) => c.group !== b.group || c.cand.important !== b.cand.important); best = win(rest); }
+      // revert hands it back to the browser's own stylesheet
+      if (best && !ua && /^revert$/i.test(best.cand.value.trim())) return null;
+      return best?.cand || null;
     };
     if (pseudo) return pick((ms.pseudoElements || []).find((x) => x.pseudoType === pseudo)?.matches, null);
     let hit = pick(ms.matchedCSSRules, noInline ? null : ms.inlineStyle);
@@ -578,7 +604,7 @@ function format(ev) {
   const src = (s) => !s ? 'source not found' : (s.value && resolved(s.value) ? `${resolved(s.value).slice(3)} · ` : '') + (s.sheet === 'inline' ? `style attribute in the HTML${s.inherited ? ' (inherited)' : ''}` : s.sheet === 'browser default' ? `browser default for \`${short(s.selector)}\`${s.inherited ? ' (inherited)' : ''}` : `${s.inherited ? 'inherited from ' : ''}\`${short(s.selector)}\` in ${file(s.sheet)}${s.media ? ` @media ${s.media}` : ''}${s.via ? ` (via ${s.via})` : ''}`) + (s.important ? ', marked !important' : '');
   const norm = (v) => { v = (v || '').toLowerCase().trim(); const m = v.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/); return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}` : v; };
   const pct = (w, total) => `${((100 * w) / total).toFixed(w / total < 0.01 ? 1 : 0)}%`;
-  const px = (v) => `${+parseFloat(v).toFixed(1)}`;
+  const px = (v) => (isNaN(parseFloat(v)) ? `${v}` : `${+parseFloat(v).toFixed(1)}`); // `normal` line height stays a word
   const GLOBAL = /(^|,)\s*(:root|html|body)\s*($|,)/;
   const isGlobal = (v) => v.decl.some((d) => GLOBAL.test(d.selector) && !d.media);
   // variables whose px value equals the given px at every width
@@ -598,12 +624,31 @@ function format(ev) {
   const share = new Map(); const sum = (list, total, label) => { const m = new Map(); for (const c of list) { const h = c.key.split(' ')[0]; const e = m.get(h) || { w: 0, alpha: new Set(), inline: 0 }; e.w += c.weight; if (c.key.includes('@')) e.alpha.add(c.key.split('@')[1]); e.inline += c.inline || 0; m.set(h, e); } for (const [h, e] of m) { const sh = share.get(h) || { text: 0, background: 0 }; sh[label] = e.w / total; share.set(h, sh); } for (const [h, e] of m) role(h, `${label} ${pct(e.w, total)}${e.alpha.size ? ` (also at opacity ${[...e.alpha].join(', ')})` : ''}${e.inline >= e.w * 0.999 ? ' (all of it set by style attributes in the HTML)' : e.inline > e.w * 0.05 ? ` (${pct(e.inline, e.w)} of it set by style attributes in the HTML)` : ''}`); };
   sum(ev.color, tTotal, 'text'); sum(ev.bg, bTotal, 'background');
   L.push('  /* ---- Colours on the page (share of text characters / of painted background area) */');
-  const loose = []; ev.sum = { colours: [], type: [], spacing: [], components: [] };
+  const loose = [], scopedOut = []; ev.sum = { colours: [], type: [], spacing: [], components: [] };
+  const scopedVar = (hex) => {
+    for (const c of [...ev.color, ...ev.bg]) {
+      if (c.key.split(' ')[0] !== hex) continue;
+      for (const m of (c.src?.value || '').matchAll(/var\((--[\w-]+)/g)) {
+        const v = ev.vars.find((x) => x.name === m[1]); const d = v?.decl.find((x) => norm(x.value) === hex);
+        if (d) return { v, d };
+      }
+    }
+    return null;
+  };
   for (const [hex, roles] of used) {
     const sh = share.get(hex) || { text: 0, background: 0 };
     const fits = (n) => sh.text >= sh.background ? /text|fg|foreground|ink|body|copy|font|label|heading/i.test(n) && !/bg|background|focus|border/i.test(n) : /background|bg|surface|fill|canvas|page/i.test(n) && !/text|focus|border/i.test(n);
     const vs = (colourVars.get(hex) || []).sort((a, b) => fits(b.name) - fits(a.name) || b.uses - a.uses);
-    if (!vs.length) { loose.push([hex, roles]); continue; }
+    if (!vs.length) {
+      // no variable holds it at :root, but the rule that paints it reads one (var(--x)) that a section sets to this colour
+      const sc = scopedVar(hex);
+      if (sc) {
+        ev.sum.colours.push({ hex, name: sc.v.name, declared: sc.d.value, scope: sc.d.selector, aliases: [], use: roles.join('; '), share: Math.max(sh.text, sh.background) });
+        scopedOut.push([sc.d, `    ${sc.v.name}: ${sc.d.value}; /* ${roles.join('; ')} · \`${short(sc.d.selector || '?')}\` in ${file(sc.d.href)} */`]);
+        continue;
+      }
+      loose.push([hex, roles]); continue;
+    }
     const [main, ...aliases] = vs;
     ev.sum.colours.push({ hex, name: main.name, declared: main.decl[0].value, aliases: aliases.map((a) => a.name), use: roles.join('; '), share: Math.max(sh.text, sh.background) });
     L.push(`  ${main.name}: ${main.decl[0].value}; /* ${norm(main.decl[0].value) === hex ? '' : hex + ' · '}${roles.join('; ')} · \`${short(main.decl[0].selector || '?')}\` in ${file(main.decl[0].href)}${aliases.length ? ` · same value: ${aliases.map((a) => a.name).join(', ')}` : ''} */`);
@@ -689,8 +734,11 @@ function format(ev) {
     const eq = sameAs(sizeAt).filter((v) => /font|text|type|size|fluid|h[1-6]|head|title|body/i.test(v) && v !== (t.src['font-size']?.value.match(/var\((--[\w-]+)/) || [])[1]);
     L.push(`  /* ${n} · "${t.sample}" · ${pct(g.chars, chars)} of text · size/line-height px at ${sizes} */`);
     const fs = across(t, 'font-size', `--text-${n}-size`, t.src['font-size']); const lh = across(t, 'line-height', `--text-${n}-line-height`, t.src['line-height']);
-    L.push(`  --text-${n}-size: ${fs?.value}; /* ${src(fs)}${eq.length ? ` · equals ${eq.join(', ')}` : ''} */`);
-    L.push(`  --text-${n}-line-height: ${lh?.value}; /* ${src(lh)} */`);
+    // no rule found: write what the page measures, and say so (never `undefined`)
+    const measured = (v) => (v && !isNaN(parseFloat(v)) ? `${px(v)}px` : v);
+    L.push(fs ? `  --text-${n}-size: ${fs.value}; /* ${src(fs)}${eq.length ? ` · equals ${eq.join(', ')}` : ''} */` : `  --text-${n}-size: ${measured(t.at[W[0]]?.size)}; /* the size measured on the page: no rule for it was found${eq.length ? ` · equals ${eq.join(', ')}` : ''} */`);
+    const lhNow = t.at[W[0]]?.lh;
+    L.push(lh ? `  --text-${n}-line-height: ${lh.value}; /* ${src(lh)} */` : lhNow === 'normal' || !lhNow ? `  --text-${n}-line-height: normal; /* no rule sets it: the browser's default, about 1.2 times the size depending on the font */` : `  --text-${n}-line-height: ${measured(lhNow)}; /* the line height measured on the page: no rule for it was found */`);
     // weights: the theme's own, then what editors set inline
     const css = new Map(), inline = new Map();
     for (const it of g.items) {
@@ -705,7 +753,7 @@ function format(ev) {
     L.push(`  --text-${n}-weight: ${cw ?? 'normal'}; /* ${cs ? src(cs) : 'browser default'}${inline.size ? ` · in the HTML, style attributes set ${[...inline].map(([v, c]) => `${v} (${c}×)`).join(', ')}` : ''} */`);
     const ls = across(t, 'letter-spacing', `--text-${n}-letter-spacing`, t.src['letter-spacing']); if (ls && !/^(normal|0(px)?)$/.test(ls.value)) L.push(`  --text-${n}-letter-spacing: ${ls.value}; /* ${src(ls)} */`);
     const tt = t.src['text-transform']; if (tt && tt.value !== 'none') L.push(`  --text-${n}-transform: ${tt.value}; /* ${src(tt)} */`);
-    ev.sum.type.push({ name: n, node: t.node, sample: t.sample, share: pct(g.chars, chars), at: W.map((w) => [w, t.at[w]?.shown ? `${px(t.at[w].size)}/${px(t.at[w].lh)}` : null]), size: fs?.value, lh: lh?.value, weight: cw ?? 'normal', family: (t.src['font-family']?.value || '').split(',')[0].replace(/["']/g, ''), ls: ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null, transform: tt && tt.value !== 'none' ? tt.value : null, ...(() => { const k = t.key.split(' | '), w = cw ?? 'normal', l = ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null; const open = (v, c) => v && c && v !== c && /var\(|inherit|calc\(|env\(|initial|unset/.test(v); return { ...(open(String(w), k[2]) ? { weightComputed: k[2] } : {}), ...(open(l, k[4]) ? { lsComputed: k[4] } : {}) }; })() });
+    ev.sum.type.push({ name: n, node: t.node, sample: t.sample, share: pct(g.chars, chars), at: W.map((w) => [w, t.at[w]?.shown ? `${px(t.at[w].size)}/${px(t.at[w].lh)}` : null]), size: fs ? fs.value : t.at[W[0]]?.size ?? null, lh: lh ? lh.value : !lhNow || lhNow === 'normal' ? 'normal' : lhNow, weight: cw ?? 'normal', family: (t.src['font-family']?.value || '').split(',')[0].replace(/["']/g, ''), ls: ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null, transform: tt && tt.value !== 'none' ? tt.value : null, ...(() => { const k = t.key.split(' | '), w = cw ?? 'normal', l = ls && !/^(normal|0(px)?)$/.test(ls.value) ? ls.value : null; const open = (v, c) => v && c && v !== c && /var\(|inherit|calc\(|env\(|initial|unset/.test(v); return { ...(open(String(w), k[2]) ? { weightComputed: k[2] } : {}), ...(open(l, k[4]) ? { lsComputed: k[4] } : {}) }; })() });
   }
 
   // ---- Global variables (spacing, type scale and others), with px at each width
@@ -740,6 +788,9 @@ function format(ev) {
   if (!ev.shadow.length) L.push('  /* no box-shadow */');
   ev.shadow.forEach((r, i) => L.push(`  --shadow${ev.shadow.length > 1 ? '-' + (i + 1) : ''}: ${r.src?.value || r.key}; /* ${r.count}× · e.g. ${r.example} · ${src(r.src)} */`));
   L.push('}');
+  // colours a variable takes only inside a section of the page: the site's own rule, with its selector
+  if (scopedOut.length) L.push('', '/* Colours that a variable takes only inside part of the page: the rule that sets it there */');
+  for (const [d, line] of scopedOut) L.push(...(d.media ? [`@media ${d.media} {`, `  ${d.selector} {`, '  ' + line, '  }', '}'] : [`${d.selector} {`, line.slice(2), '}']));
   const firstPx = (q) => { const m = q.match(/([\d.]+)(px|em|rem)/); return m ? parseFloat(m[1]) * (m[2] === 'px' ? 1 : 16) : 0; };
   const order = [...mediaOut.keys()].sort((a, b) => (/min-width/.test(a) - /min-width/.test(b)) || (/min-width/.test(a) ? firstPx(a) - firstPx(b) : firstPx(b) - firstPx(a)));
   if (order.length) L.push('', '/* Text sizes that change at a breakpoint: each block is the media query of the rule that sets the value */');
@@ -855,8 +906,8 @@ function digest(ev) {
   const S = ev.sum;
   return {
     url: ev.url, title: ev.title, date: ev.date.slice(0, 10), widths: ev.widths,
-    colours: [...S.colours].sort((a, b) => b.share - a.share).map(({ hex, name, declared, use }) => ({ hex, variable: name, declared: name ? declared : null, use })),
-    type: S.type.map(({ name, node, family, weight, weightComputed, size, lh, ls, lsComputed, transform, at, share, sample }) => ({ name: `--text-${name}`, picture: !!ev.shots[node], ...(ev.shots[node]?.sample ? { pictureShows: ev.shots[node].sample } : {}), family, weight, ...(weightComputed ? { weightComputed } : {}), size, lineHeight: lh, letterSpacing: ls, ...(lsComputed ? { letterSpacingComputed: lsComputed } : {}), transform, px: Object.fromEntries(at.map(([w, v]) => [w, v ? { size: +v.split('/')[0], lineHeight: +v.split('/')[1] } : null])), share, sample })),
+    colours: [...S.colours].sort((a, b) => b.share - a.share).map(({ hex, name, declared, scope, use }) => ({ hex, variable: name, declared: name ? declared : null, ...(scope ? { scope } : {}), use })),
+    type: S.type.map(({ name, node, family, weight, weightComputed, size, lh, ls, lsComputed, transform, at, share, sample }) => ({ name: `--text-${name}`, picture: !!ev.shots[node], ...(ev.shots[node]?.sample ? { pictureShows: ev.shots[node].sample } : {}), family, weight, ...(weightComputed ? { weightComputed } : {}), size, lineHeight: lh, letterSpacing: ls, ...(lsComputed ? { letterSpacingComputed: lsComputed } : {}), transform, px: Object.fromEntries(at.map(([w, v]) => [w, v ? { size: +v.split('/')[0], lineHeight: isNaN(+v.split('/')[1]) ? null : +v.split('/')[1] } : null])), share, sample })),
     components: S.components.map(({ example, node, count, samples, focus, activeSameAsHover, states }) => ({ example, count, samples, picture: !!ev.shots[node]?.default, ...(ev.shots[node]?.sample !== undefined ? { pictureShows: ev.shots[node].sample } : {}), keyboardFocus: focus, activeSameAsHover: !!activeSameAsHover, states: Object.fromEntries(states.map((x) => [x.state, x.lines.map((l) => l.split(' /*')[0].trim())])) })),
     spacing: Object.fromEntries(S.spacing.map((k) => [k.kind, k.values.map(([px, elements]) => ({ px, elements }))])),
     radius: ev.radius.map((r) => ({ value: r.src?.value || r.key, count: r.count })),
@@ -878,7 +929,7 @@ function formatSummary(ev) {
       <li>
         <span class="chip" style="background:${esc(c.hex.split(' ')[0])}"></span>
         <code>${esc(c.name || 'no variable')}</code>
-        <span>${esc(c.hex)}${c.name && !sameColour(c.declared, c.hex) ? ` · ${esc(c.declared)}` : ''}</span>
+        <span>${esc(c.hex)}${c.name && !sameColour(c.declared, c.hex) ? ` · ${esc(c.declared)}` : ''}${c.scope ? ` · inside <code>${esc(c.scope)}</code>` : ''}</span>
         <span class="muted">${esc(c.use)}</span>
       </li>`;
   const MAIN = 0.005;

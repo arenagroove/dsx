@@ -1,10 +1,13 @@
 {
   "name": "dsx",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Reads the design system of a live webpage from its own CSS, citing the rule behind each colour, text style and component state.",
   "type": "module",
   "bin": {
     "dsx": "dsx.mjs"
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
   },
   "files": [
     "dsx.mjs"
